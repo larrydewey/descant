@@ -22,3 +22,8 @@ kotlin {
     }
 }
 compose.resources { packageOfResClass = "descant.res" }
+
+tasks.withType<Test>().configureEach {
+    systemProperty("descant.native", rootDir.resolve("../target/release/" + System.mapLibraryName("descant")).path)
+    maxHeapSize = "2g"
+}

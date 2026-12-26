@@ -1,2 +1,4 @@
 target/
 samples/
+assets/sounds.sf2
+__pycache__/

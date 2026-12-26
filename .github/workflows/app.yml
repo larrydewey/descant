@@ -1,0 +1,99 @@
+name: App
+
+# Builds and tries the apps. Run it by hand to test packaging; a release uses it too.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  desktop:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Linux still offered, so that the app runs on older systems too.
+          - { os: ubuntu-22.04, name: linux-x64 }
+          - { os: windows-latest, name: windows-x64 }
+          - { os: macos-latest, name: macos-apple-silicon }
+          - { os: macos-15-intel, name: macos-intel }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libasound2-dev libasound2-plugins xvfb openbox xdotool imagemagick pulseaudio pulseaudio-utils
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo build --release --locked -p descant-bridge
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: actions/cache@v6
+        with:
+          path: assets/sounds.sf2
+          key: sounds-${{ hashFiles('tools/sounds.py', 'tools/get_sounds.py') }}
+          enableCrossOsArchive: true
+      - name: Sounds and licenses
+        run: |
+          py=$(command -v python3 || command -v python)
+          "$py" tools/get_sounds.py
+          PYTHONUTF8=1 "$py" .github/third_party.py --app > target/THIRD-PARTY.txt
+      - name: Package
+        run: ./gradlew :desktop:packageDistributionForCurrentOS
+        working-directory: app
+      - name: Collect
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' cli/Cargo.toml | head -1)
+          built=app/desktop/build/compose/binaries/main
+          mkdir out
+          case "$RUNNER_OS" in
+            Linux)
+              cp $built/deb/*.deb "out/Descant-$version-${{ matrix.name }}.deb"
+              cp app/desktop/linux/install.sh $built/app/Descant/
+              tar czf "out/Descant-$version-${{ matrix.name }}.tar.gz" -C $built/app Descant ;;
+            Windows) cp $built/msi/*.msi "out/Descant-$version-${{ matrix.name }}.msi" ;;
+            macOS) cp $built/dmg/*.dmg "out/Descant-$version-${{ matrix.name }}.dmg" ;;
+          esac
+          ls -la out
+      - name: Install and use it (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -yq ./out/*.deb
+          tools/try_app.sh /opt/descant/bin/descant pictures
+      - name: Open it (Windows and macOS)
+        if: runner.os != 'Linux'
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            app=app/desktop/build/compose/binaries/main/app/Descant/Descant.exe
+          else
+            hdiutil attach -quiet -mountpoint /tmp/descant out/*.dmg
+            app=/tmp/descant/Descant.app/Contents/MacOS/Descant
+          fi
+          mkdir pictures
+          DESCANT_SONGS=$PWD/songs DESCANT_TRY=$PWD/pictures/result.txt "$app" > pictures/log.txt 2>&1 &
+          for _ in $(seq 60); do [ -s pictures/result.txt ] && break; sleep 1; done
+          cat pictures/log.txt
+          grep "The app works" pictures/result.txt
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tried-${{ matrix.name }}
+          path: pictures
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-${{ matrix.name }}
+          path: out
+          compression-level: 0
+          if-no-files-found: error

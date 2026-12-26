@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "descant"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "descant-engine",
  "descant-studio",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "descant-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proptest",
  "roxmltree 0.20.0",

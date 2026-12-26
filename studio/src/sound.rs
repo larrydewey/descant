@@ -70,18 +70,57 @@ pub fn players(s: &Score) -> Vec<Player> {
         }
     }
     // Without a choice, an arc in score order: from the left, round the back, to the right.
+    // Large groups sit in rows, strings and voices in front and brass and percussion behind.
     let n = v.len();
-    for (i, p) in v.iter_mut().enumerate() {
-        let u = if n == 1 {
-            0.5
-        } else {
-            i as f64 / (n - 1) as f64
+    let mut rows: Vec<Vec<usize>> = vec![(0..n).collect()];
+    if n > 8 {
+        let family = |i: usize| {
+            let p = s.parts.iter().find(|p| p.id == v[i].part);
+            p.map_or("", |p| p.family.as_str())
         };
-        let a = std::f64::consts::PI * (1.0 - u);
-        let usual = (
-            (a.cos() * if n < 3 { 35.0 } else { 62.0 }) as i16,
-            (28.0 + a.sin() * if n < 3 { 0.0 } else { 34.0 }) as i16,
-        );
+        rows = vec![vec![]; 3];
+        for i in 0..n {
+            rows[match family(i) {
+                "Strings" | "Voice" => 0,
+                "Brass" | "Percussion" => 2,
+                _ => 1,
+            }]
+            .push(i);
+        }
+        rows = rows
+            .iter()
+            .flat_map(|r| {
+                let each = r.len().div_ceil(r.len().div_ceil(9).max(1)).max(1);
+                r.chunks(each).map(<[usize]>::to_vec)
+            })
+            .collect();
+    }
+    let deep = rows.len();
+    let mut usual = vec![(0, 0); n];
+    for (k, row) in rows.iter().enumerate() {
+        for (i, &at) in row.iter().enumerate() {
+            let u = if row.len() == 1 {
+                0.5
+            } else {
+                i as f64 / (row.len() - 1) as f64
+            };
+            let a = std::f64::consts::PI * (1.0 - u);
+            usual[at] = if n > 8 {
+                let back = k as f64 / (deep - 1).max(1) as f64;
+                let wide = (64.0 + 24.0 * back) * if row.len() < 4 { 0.5 } else { 1.0 };
+                (
+                    ((2.0 * u - 1.0) * wide) as i16,
+                    (14.0 + 70.0 * back + a.sin() * 14.0) as i16,
+                )
+            } else {
+                (
+                    (a.cos() * if n < 3 { 35.0 } else { 62.0 }) as i16,
+                    (28.0 + a.sin() * if n < 3 { 0.0 } else { 34.0 }) as i16,
+                )
+            };
+        }
+    }
+    for (p, usual) in v.iter_mut().zip(usual) {
         p.place = s
             .room
             .places

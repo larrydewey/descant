@@ -15,19 +15,28 @@ jobs:
   test:
     name: Build and test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev
       - run: rustup update stable --no-self-update && rustup default stable
         shell: bash
       - run: cargo build --release --locked
       - run: cargo test --release --locked
       - name: Write the sample scores
-        run: cargo run --release --locked -- demo samples
+        run: cargo run --release --locked -p descant -- demo samples
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Try every screen
+        run: ./gradlew :ui:jvmTest :desktop:compileKotlin
+        shell: bash
+        working-directory: app
 
   lint:
     name: Formatting and lints
@@ -35,6 +44,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update && rustup default stable
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings

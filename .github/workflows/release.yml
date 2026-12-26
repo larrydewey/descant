@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a tag such as v0.1.0 builds every download and publishes a pre-release.
+# Pushing a tag such as v0.2.0 builds every download and publishes a pre-release.
 on:
   push:
     tags: ["v*"]
@@ -22,6 +22,7 @@ jobs:
       - name: Check that the tag matches the version
         run: grep -qx "version = \"${TAG#v}\"" cli/Cargo.toml
       - run: rustup update stable --no-self-update && rustup default stable
+      - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev
       - run: cargo test --release --locked
       - run: gh release create "$TAG" --draft --prerelease --verify-tag --title "Descant ${TAG#v}" --notes-file CHANGELOG.md
 
@@ -45,14 +46,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup update stable --no-self-update && rustup default stable && rustup target add "$TARGET"
-      - run: cargo build --release --locked --target "$TARGET"
+      - run: cargo build --release --locked -p descant --target "$TARGET"
       - name: Try the program that will be published
         run: |
           "target/$TARGET/release/descant" --version
           "target/$TARGET/release/descant" demo samples
       - name: Pack and upload
         run: |
-          name="descant-${TAG#v}-$TARGET"
+          name="descant-command-line-${TAG#v}-$TARGET"
           mkdir "$name"
           if [ "$RUNNER_OS" = Windows ]; then exe=descant.exe; else exe=descant; fi
           cp "target/$TARGET/release/$exe" "$name/"
@@ -62,15 +63,22 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then 7z a "$name.zip" "$name"; else tar czf "$name.tar.gz" "$name"; fi
           gh release upload "$TAG" "$name".*
 
+  app:
+    needs: draft
+    uses: ./.github/workflows/app.yml
+
   publish:
-    needs: build
+    needs: [build, app]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/download-artifact@v8
+        with: { pattern: app-*, path: apps, merge-multiple: true }
       - run: |
+          gh release upload "$TAG" apps/*
           gh release download "$TAG" --dir files
           cd files
-          test "$(ls | wc -l)" = 4
+          test "$(ls | wc -l)" = 9
           sha256sum -- * > SHA256SUMS
           gh release upload "$TAG" SHA256SUMS
           gh release edit "$TAG" --draft=false
