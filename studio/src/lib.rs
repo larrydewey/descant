@@ -833,6 +833,10 @@ impl Studio {
         self.typed = false;
         self.record = None;
         self.triplet = false;
+        self.base = 4;
+        self.dots = 0;
+        self.digits = 0;
+        self.fresh = false;
         self.views.clear();
         self.lineup.clear();
         self.status.at.store(0, Ordering::Relaxed);
