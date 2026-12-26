@@ -29,20 +29,49 @@ impl Pitch {
     pub fn transpose(self, i: Interval) -> Self {
         let d = self.dia() + i.steps;
         let (step, oct) = (d.rem_euclid(7) as u8, d.div_euclid(7) as i8);
-        let natural = Pitch { step, alter: 0, oct }.midi();
-        let mut p = Pitch { step, oct, alter: (self.midi() + i.semis - natural) as i8 };
+        let natural = Pitch {
+            step,
+            alter: 0,
+            oct,
+        }
+        .midi();
+        let mut p = Pitch {
+            step,
+            oct,
+            alter: (self.midi() + i.semis - natural) as i8,
+        };
         // Never spell with triple sharps or flats; respell on the neighbouring letter instead.
         while p.alter.abs() > 2 {
             let nd = p.dia() + p.alter.signum() as i32;
             let (s, o) = (nd.rem_euclid(7) as u8, nd.div_euclid(7) as i8);
-            let nat = Pitch { step: s, alter: 0, oct: o }.midi();
-            p = Pitch { step: s, oct: o, alter: (p.midi() - nat) as i8 };
+            let nat = Pitch {
+                step: s,
+                alter: 0,
+                oct: o,
+            }
+            .midi();
+            p = Pitch {
+                step: s,
+                oct: o,
+                alter: (p.midi() - nat) as i8,
+            };
         }
         p
     }
     pub fn name(self) -> String {
-        let a = match self.alter { 2 => "##", 1 => "#", -1 => "b", -2 => "bb", _ => "" };
-        format!("{}{}{}", ['C', 'D', 'E', 'F', 'G', 'A', 'B'][self.step as usize], a, self.oct)
+        let a = match self.alter {
+            2 => "##",
+            1 => "#",
+            -1 => "b",
+            -2 => "bb",
+            _ => "",
+        };
+        format!(
+            "{}{}{}",
+            ['C', 'D', 'E', 'F', 'G', 'A', 'B'][self.step as usize],
+            a,
+            self.oct
+        )
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,7 +81,10 @@ pub struct Interval {
 }
 impl Interval {
     pub fn inverse(self) -> Self {
-        Self { steps: -self.steps, semis: -self.semis }
+        Self {
+            steps: -self.steps,
+            semis: -self.semis,
+        }
     }
     /// How far this interval moves a key signature round the circle of fifths.
     pub fn fifths(self) -> i32 {
@@ -70,7 +102,14 @@ pub struct Note {
     pub tie: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Art { Staccato, Tenuto, Accent, Marcato, Fermata, Trill }
+pub enum Art {
+    Staccato,
+    Tenuto,
+    Accent,
+    Marcato,
+    Fermata,
+    Trill,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lyric {
     pub verse: u8,
@@ -91,17 +130,30 @@ pub struct Event {
     #[serde(default, skip_serializing_if = "is0")]
     pub slur_stop: u8,
 }
-fn is0(v: &u8) -> bool { *v == 0 }
+fn is0(v: &u8) -> bool {
+    *v == 0
+}
 impl Event {
     pub fn new(dur: T, pitches: &[Pitch]) -> Self {
-        let mut notes: Vec<Note> = pitches.iter().map(|&pitch| Note { pitch, tie: false }).collect();
+        let mut notes: Vec<Note> = pitches
+            .iter()
+            .map(|&pitch| Note { pitch, tie: false })
+            .collect();
         notes.sort_by_key(|n| (n.pitch.dia(), n.pitch.alter));
-        Self { dur, notes, ..Default::default() }
+        Self {
+            dur,
+            notes,
+            ..Default::default()
+        }
     }
 }
 /// `actual` notes in the time of `normal`, filling `dur` ticks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Tuplet { pub actual: u8, pub normal: u8, pub dur: T }
+pub struct Tuplet {
+    pub actual: u8,
+    pub normal: u8,
+    pub dur: T,
+}
 
 /// One rhythmic line. Silence is simply the absence of an event.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,19 +163,38 @@ pub struct Voice {
     pub tuplets: BTreeMap<T, Tuplet>,
 }
 impl Voice {
-    pub fn is_empty(&self) -> bool { self.events.is_empty() && self.tuplets.is_empty() }
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty() && self.tuplets.is_empty()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Clef { Treble, Treble8, Bass, Alto, Tenor, Percussion }
+pub enum Clef {
+    Treble,
+    Treble8,
+    Bass,
+    Alto,
+    Tenor,
+    Percussion,
+}
 impl Clef {
     /// Diatonic index of the bottom staff line.
     pub fn bottom(self) -> i32 {
-        match self { Clef::Treble | Clef::Percussion => 30, Clef::Treble8 => 23, Clef::Bass => 18, Clef::Alto => 24, Clef::Tenor => 22 }
+        match self {
+            Clef::Treble | Clef::Percussion => 30,
+            Clef::Treble8 => 23,
+            Clef::Bass => 18,
+            Clef::Alto => 24,
+            Clef::Tenor => 22,
+        }
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Mark { Dynamic(String), Text(String), Hairpin { grow: bool, end: T } }
+pub enum Mark {
+    Dynamic(String),
+    Text(String),
+    Hairpin { grow: bool, end: T },
+}
 
 pub type Lane = (u8, u8);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,25 +226,42 @@ mod lanes {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Meter { pub num: u8, pub den: u8 }
+pub struct Meter {
+    pub num: u8,
+    pub den: u8,
+}
 impl Meter {
-    pub fn bar(&self) -> T { WHOLE * self.num as T / self.den as T }
-    pub fn compound(&self) -> bool { self.num > 3 && self.num % 3 == 0 && self.den >= 8 }
+    pub fn bar(&self) -> T {
+        WHOLE * self.num as T / self.den as T
+    }
+    pub fn compound(&self) -> bool {
+        self.num > 3 && self.num % 3 == 0 && self.den >= 8
+    }
     /// Beat lengths, in order.
     pub fn beats(&self) -> Vec<T> {
         let u = WHOLE / self.den as T;
-        if self.compound() { return vec![3 * u; self.num as usize / 3]; }
+        if self.compound() {
+            return vec![3 * u; self.num as usize / 3];
+        }
         if self.den >= 8 && self.num > 3 {
             let mut left = self.num as T;
             let mut v = vec![];
-            while left > 0 { let g = if left == 3 { 3 } else { 2 }; v.push(g * u); left -= g; }
+            while left > 0 {
+                let g = if left == 3 { 3 } else { 2 };
+                v.push(g * u);
+                left -= g;
+            }
             return v;
         }
         vec![u; self.num as usize]
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Barline { RepeatStart, RepeatEnd, Double }
+pub enum Barline {
+    RepeatStart,
+    RepeatEnd,
+    Double,
+}
 
 /// A saved alternative for a passage.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,23 +299,49 @@ pub struct Score {
     pub takes: BTreeMap<u32, TakeSet>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Bar { pub start: T, pub end: T, pub meter: Meter, pub key: i8, pub number: u32, pub pickup: bool }
+pub struct Bar {
+    pub start: T,
+    pub end: T,
+    pub meter: Meter,
+    pub key: i8,
+    pub number: u32,
+    pub pickup: bool,
+}
 
 impl Default for Score {
     fn default() -> Self {
         Score {
-            title: String::new(), composer: String::new(), parts: vec![], end: 0, pickup: 0,
+            title: String::new(),
+            composer: String::new(),
+            parts: vec![],
+            end: 0,
+            pickup: 0,
             meters: BTreeMap::from([(0, Meter { num: 4, den: 4 })]),
-            keys: BTreeMap::from([(0, 0)]), tempos: BTreeMap::from([(0, 96)]),
-            chords: BTreeMap::new(), rehearsal: BTreeMap::new(), barlines: BTreeMap::new(), takes: BTreeMap::new(),
+            keys: BTreeMap::from([(0, 0)]),
+            tempos: BTreeMap::from([(0, 96)]),
+            chords: BTreeMap::new(),
+            rehearsal: BTreeMap::new(),
+            barlines: BTreeMap::new(),
+            takes: BTreeMap::new(),
         }
     }
 }
 impl Score {
-    pub fn part(&self, id: u32) -> Option<&Part> { self.parts.iter().find(|p| p.id == id) }
-    pub fn part_mut(&mut self, id: u32) -> Option<&mut Part> { self.parts.iter_mut().find(|p| p.id == id) }
-    pub fn key_at(&self, t: T) -> i8 { self.keys.range(..=t).next_back().map_or(0, |k| *k.1) }
-    pub fn meter_at(&self, t: T) -> Meter { self.meters.range(..=t).next_back().map_or(Meter { num: 4, den: 4 }, |m| m.1.clone()) }
+    pub fn part(&self, id: u32) -> Option<&Part> {
+        self.parts.iter().find(|p| p.id == id)
+    }
+    pub fn part_mut(&mut self, id: u32) -> Option<&mut Part> {
+        self.parts.iter_mut().find(|p| p.id == id)
+    }
+    pub fn key_at(&self, t: T) -> i8 {
+        self.keys.range(..=t).next_back().map_or(0, |k| *k.1)
+    }
+    pub fn meter_at(&self, t: T) -> Meter {
+        self.meters
+            .range(..=t)
+            .next_back()
+            .map_or(Meter { num: 4, den: 4 }, |m| m.1.clone())
+    }
     pub fn bars(&self) -> Vec<Bar> {
         let mut v = vec![];
         let (mut t, mut n) = (0, if self.pickup > 0 { 0 } else { 1 });
@@ -236,8 +350,17 @@ impl Score {
             let pickup = t == 0 && self.pickup > 0;
             let mut end = t + if pickup { self.pickup } else { meter.bar() };
             // A meter change always starts a new bar, even if that cuts the previous one short.
-            if let Some((&c, _)) = self.meters.range(t + 1..end).next() { end = c; }
-            v.push(Bar { start: t, end, key: self.key_at(t), meter, number: n, pickup });
+            if let Some((&c, _)) = self.meters.range(t + 1..end).next() {
+                end = c;
+            }
+            v.push(Bar {
+                start: t,
+                end,
+                key: self.key_at(t),
+                meter,
+                number: n,
+                pickup,
+            });
             t = end;
             n += 1;
         }
