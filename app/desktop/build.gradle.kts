@@ -42,7 +42,6 @@ compose.desktop.application {
         description = "Write music"
         vendor = "Larry Dewey"
         copyright = "Copyright (c) 2026 Larry Dewey. MIT license."
-        licenseFile.set(root.resolve("LICENSE"))
         appResourcesRootDir.set(layout.buildDirectory.dir("files"))
         modules("java.instrument", "jdk.unsupported")
         fileAssociation("application/x-descant", "descant", "Descant song")
