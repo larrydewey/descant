@@ -1,12 +1,13 @@
 //! The `.descant` file: a zip with readable JSON inside. Saving never leaves a half-written file.
-use crate::model::Score;
+use crate::model::{Mark, Score};
 use std::{
     fs,
     io::{self, Read, Write},
     path::Path,
 };
 
-const VERSION: u32 = 1;
+/// 2 added grace notes, cues, clef changes, endings, pedal, octave lines and more ornaments.
+const VERSION: u32 = 2;
 const LIMIT: u64 = 512 << 20;
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Doc {
@@ -67,6 +68,9 @@ pub fn validate(s: &Score) -> Result<(), String> {
     {
         return Err("a meter is not valid".into());
     }
+    if s.odd_bars.values().any(|b| !(1..=max).contains(&b.len)) {
+        return Err("a bar length is not valid".into());
+    }
     if s.keys.values().any(|k| k.abs() > 7) {
         return Err("a key is not valid".into());
     }
@@ -78,6 +82,23 @@ pub fn validate(s: &Score) -> Result<(), String> {
         if p.clefs.is_empty() {
             return Err(format!("{} has no staff", p.name));
         }
+        if p.clef_changes
+            .iter()
+            .any(|(t, v)| *t <= 0 || v.iter().any(|c| c.0 as usize >= p.clefs.len()))
+        {
+            return Err(format!("{} has a clef that is not valid", p.name));
+        }
+        if p.marks.iter().any(|(t, v)| {
+            v.iter().any(|m| match m {
+                Mark::Hairpin { end, .. } | Mark::Pedal { end } => end <= t,
+                Mark::Octave { staff, shift, end } => {
+                    end <= t || shift.abs() > 3 || *staff as usize >= p.clefs.len()
+                }
+                _ => false,
+            })
+        }) {
+            return Err(format!("{} has a line that is not valid", p.name));
+        }
         for v in p.voices.iter() {
             if v.0 .0 as usize >= p.clefs.len() {
                 return Err(format!("{} uses a staff it does not have", p.name));
@@ -87,25 +108,35 @@ pub fn validate(s: &Score) -> Result<(), String> {
                 if t < end || e.dur <= 0 || e.dur > max || t > max {
                     return Err(format!("{} has overlapping or empty notes", p.name));
                 }
+                let bad = |p: &crate::model::Pitch| {
+                    p.step > 6 || !(-1..=10).contains(&p.oct) || p.alter.abs() > 2
+                };
                 if e.notes.is_empty()
-                    || e.notes.iter().any(|n| {
-                        n.pitch.step > 6
-                            || !(-1..=10).contains(&n.pitch.oct)
-                            || n.pitch.alter.abs() > 2
+                    || e.notes.iter().any(|n| bad(&n.pitch))
+                    || e.tremolo > 4
+                    || e.grace.iter().any(|g| {
+                        g.notes.is_empty()
+                            || g.notes.iter().any(bad)
+                            || !g.value.is_power_of_two()
+                            || g.value > 128
                     })
                 {
                     return Err(format!("{} has a note that is not valid", p.name));
                 }
                 end = t + e.dur;
             }
-            if v.1
-                .tuplets
-                .values()
-                .any(|t| t.actual == 0 || t.normal == 0 || t.dur <= 0)
-            {
+            if v.1.tuplets.values().any(|t| {
+                !crate::musicxml::sane_tuplet(t.actual, t.normal) || !(1..=max).contains(&t.dur)
+            }) {
                 return Err(format!("{} has a tuplet that is not valid", p.name));
             }
         }
+    }
+    if s.endings
+        .iter()
+        .any(|(t, e)| *t < 0 || e.end <= *t || e.numbers.is_empty())
+    {
+        return Err("an ending is not valid".into());
     }
     if s.takes
         .values()

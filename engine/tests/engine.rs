@@ -418,3 +418,132 @@ proptest! {
     }
     #[test] fn typed_text_never_crashes(s in ".{0,40}") { let _ = entry::parse(&s, 0, c5()); }
 }
+
+// ---- repeats, endings, odd bars, clefs, grace notes ----
+fn bar(n: T) -> T {
+    n * WHOLE
+}
+fn repeat_score(bars: T) -> Score {
+    Score {
+        end: bar(bars),
+        ..Default::default()
+    }
+}
+#[test]
+fn endings_are_played_on_their_own_turn() {
+    // |: A | 1. B :| 2. C | D |
+    let mut s = repeat_score(4);
+    s.barlines.insert(bar(2), Barline::RepeatEnd);
+    for (a, n) in [(1, 1), (2, 2)] {
+        s.endings.insert(
+            bar(a),
+            Ending {
+                end: bar(a + 1),
+                numbers: vec![n],
+                open: false,
+            },
+        );
+    }
+    let heard: Vec<T> = midi::play_order(&s).iter().map(|r| r.0 / WHOLE).collect();
+    assert_eq!(heard, [0, 1, 0, 2, 3]);
+}
+#[test]
+fn three_times_through_with_a_shared_first_ending() {
+    // A | 1. 2. B :| 3. C |
+    let mut s = repeat_score(3);
+    s.barlines.insert(bar(2), Barline::RepeatEnd);
+    for (a, n) in [(1, vec![1, 2]), (2, vec![3])] {
+        s.endings.insert(
+            bar(a),
+            Ending {
+                end: bar(a + 1),
+                numbers: n,
+                open: false,
+            },
+        );
+    }
+    let heard: Vec<T> = midi::play_order(&s).iter().map(|r| r.0 / WHOLE).collect();
+    assert_eq!(heard, [0, 1, 0, 1, 0, 2]);
+}
+#[test]
+fn back_to_back_repeats_both_play() {
+    let mut s = repeat_score(2);
+    s.barlines.insert(bar(1), Barline::RepeatBoth);
+    s.barlines.insert(bar(2), Barline::RepeatEnd);
+    let heard: Vec<T> = midi::play_order(&s).iter().map(|r| r.0 / WHOLE).collect();
+    assert_eq!(heard, [0, 0, 1, 1]);
+}
+#[test]
+fn a_bar_split_by_a_repeat_counts_once() {
+    let mut s = repeat_score(3);
+    let odd = |len, counted| OddBar { len, counted };
+    s.odd_bars.insert(bar(1), odd(3 * Q, true));
+    s.odd_bars.insert(bar(1) + 3 * Q, odd(Q, false));
+    let b = s.bars();
+    assert_eq!(b.iter().map(|b| b.number).collect::<Vec<_>>(), [1, 2, 2, 3]);
+    assert_eq!(b[2].shift, 3 * Q);
+    assert_eq!(b[3].start, bar(2));
+}
+#[test]
+fn grace_notes_move_with_the_music_and_undo() {
+    let mut e = one("c4 d4 e4 f4");
+    let mut s = e.score().clone();
+    let v = s.parts[0].voices.get_mut(&(0, 0)).unwrap();
+    v.events.get_mut(&Q).unwrap().grace.push(Grace {
+        notes: vec![Pitch::new(4, 0, 5)],
+        value: 8,
+        slash: true,
+        slur: true,
+    });
+    e = Editor::new(s.clone());
+    let up = Interval { steps: 1, semis: 2 };
+    e.transpose(&[1], 0, WHOLE, up, false).unwrap();
+    let g = &e.score().parts[0].voices[&(0, 0)].events[&Q].grace[0];
+    assert_eq!(g.notes, [Pitch::new(4, 0, 5).transpose(up)]);
+    e.undo();
+    assert_eq!(e.score(), &s);
+}
+#[test]
+fn new_kinds_of_change_undo_and_refuse_nonsense() {
+    let mut e = one("c1 d1");
+    let start = e.score().clone();
+    let id = start.parts[0].id;
+    let clefs = |at, c: Vec<(u8, Clef)>| Edit::Clefs {
+        part: id,
+        at,
+        clefs: c,
+    };
+    let ending = |end| {
+        Edit::Ending(
+            WHOLE,
+            Some(Ending {
+                end,
+                numbers: vec![1],
+                open: false,
+            }),
+        )
+    };
+    let odd = |len| Edit::OddBar(0, Some(OddBar { len, counted: true }));
+    e.commit(
+        "x",
+        vec![
+            clefs(WHOLE, vec![(0, Clef::Bass)]),
+            ending(2 * WHOLE),
+            odd(Q),
+        ],
+    )
+    .unwrap();
+    assert!(file::validate(e.score()).is_ok());
+    let changed = e.score().clone();
+    for bad in [
+        clefs(0, vec![(0, Clef::Bass)]),
+        clefs(Q, vec![(7, Clef::Bass)]),
+        ending(Q),
+        odd(0),
+    ] {
+        assert!(e.commit("x", vec![bad]).is_err());
+        assert_eq!(e.score(), &changed);
+    }
+    e.undo();
+    assert_eq!(e.score(), &start);
+}

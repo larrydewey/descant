@@ -2,7 +2,7 @@
 //!
 //! All measurements are in staff spaces (the gap between two staff lines); y grows downwards.
 use crate::model::*;
-use crate::musicxml::{pitches, written_key};
+use crate::musicxml::{grace_key, grace_pitches, pitches, written_key};
 use crate::notate::{self, Item};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
@@ -103,10 +103,96 @@ fn text_w(s: &str, size: f64) -> f64 {
 struct Staff<'a> {
     part: &'a Part,
     no: u8,
-    clef: Clef,
+    clefs: BTreeMap<T, Clef>,
     written: Interval,
     lanes: Vec<(u8, &'a Voice, Vec<Vec<Item>>)>,
     rests: Vec<bool>,
+    has_octaves: bool,
+}
+impl Staff<'_> {
+    fn clef_at(&self, t: T) -> Clef {
+        self.clefs
+            .range(..=t)
+            .next_back()
+            .map_or(Clef::Treble, |c| *c.1)
+    }
+    /// Octaves that notes starting at `t` are printed below where they sound.
+    fn octave(&self, t: T) -> i8 {
+        let lines = self.part.marks.range(..=t).flat_map(|m| m.1);
+        let mut by = 0;
+        for m in lines {
+            if let Mark::Octave { staff, shift, end } = m {
+                if *staff == self.no && *end > t {
+                    by = *shift;
+                }
+            }
+        }
+        by
+    }
+    /// Pitches as printed on this staff.
+    fn shown(&self, v: &Voice, ev: T, it: &Item) -> Vec<(Pitch, bool)> {
+        let mut p = pitches(v, ev, it, self.written);
+        if self.has_octaves {
+            let by = self.octave(ev);
+            p.iter_mut().for_each(|x| x.0.oct -= by);
+        }
+        p
+    }
+    fn shown_grace(&self, ev: T, g: &Grace) -> Vec<(Pitch, bool)> {
+        let mut p = grace_pitches(g, self.written);
+        if self.has_octaves {
+            let by = self.octave(ev);
+            p.iter_mut().for_each(|x| x.0.oct -= by);
+        }
+        p
+    }
+}
+/// Size of grace notes, cues and clef changes beside normal ones.
+const SMALL: f64 = 0.66;
+const CLEF_W: f64 = 2.3;
+/// Room for the grace notes before one event.
+fn grace_w(accs: &Accs, at: (usize, usize, usize, usize), e: &Event) -> f64 {
+    if e.grace.is_empty() {
+        return 0.0;
+    }
+    0.35 + e
+        .grace
+        .iter()
+        .enumerate()
+        .map(|(g, gr)| grace_step(accs, at, g, gr).1)
+        .sum::<f64>()
+}
+/// Room for one grace note: its accidentals, and everything.
+fn grace_step(accs: &Accs, at: (usize, usize, usize, usize), g: usize, gr: &Grace) -> (f64, f64) {
+    let a = (0..gr.notes.len())
+        .filter_map(|k| accs.get(&(at.0, at.1, at.2, at.3, grace_key(g, k))))
+        .map(|a| acc_w(*a) * SMALL + 0.15)
+        .fold(0.0, f64::max);
+    let second = gr.notes.windows(2).any(|w| w[1].dia() - w[0].dia() == 1);
+    let flag = if gr.value >= 8 { 0.35 } else { 0.1 };
+    (a, a + HEAD * SMALL * if second { 2.0 } else { 1.0 } + flag)
+}
+/// How far heads reach left of the column: in a stem-down chord with a second, one head crosses over.
+fn crossed(ps: &[(Pitch, bool)], it: &Item, mid: i32, two: bool, li: usize) -> f64 {
+    if !ps.windows(2).any(|w| w[1].0.dia() - w[0].0.dia() <= 1) {
+        return 0.0;
+    }
+    let up = if two {
+        li.is_multiple_of(2)
+    } else {
+        // A beam can turn the stem either way, so keep room.
+        it.beam.is_none() && ps[0].0.dia() + ps[ps.len() - 1].0.dia() < 2 * mid
+    };
+    if up {
+        0.0
+    } else {
+        HEAD - 0.1
+    }
+}
+/// Width of a stack of accidentals.
+fn accs_w(v: &[(f64, i8)]) -> f64 {
+    let n = acc_cols(v).iter().map(|x| x.2 + 1).max().unwrap_or(0);
+    v.iter().map(|x| acc_w(x.1)).fold(0.0, f64::max) * n as f64 + if n > 0 { 0.25 } else { 0.0 }
 }
 /// Horizontal plan for a bar, or for a run of silent bars in a part.
 struct Col {
@@ -165,7 +251,7 @@ pub fn layout(s: &Score, o: &Options) -> Layout {
         .collect();
     let mut staves: Vec<Staff> = vec![];
     for p in &sel {
-        for (no, &clef) in p.clefs.iter().enumerate() {
+        for no in 0..p.clefs.len() {
             let mut lanes: Vec<_> = p
                 .voices
                 .iter()
@@ -183,7 +269,12 @@ pub fn layout(s: &Score, o: &Options) -> Layout {
             staves.push(Staff {
                 part: p,
                 no: no as u8,
-                clef,
+                clefs: p.clef_line(no as u8),
+                has_octaves: p
+                    .marks
+                    .values()
+                    .flatten()
+                    .any(|m| matches!(m, Mark::Octave { staff, .. } if *staff as usize == no)),
                 written: if o.concert {
                     octaves_only(p.transpose).inverse()
                 } else {
@@ -499,8 +590,14 @@ fn all_accidentals(staves: &[Staff], bars: &[Bar], concert: bool) -> Accs {
             for (li, l) in st.lanes.iter().enumerate() {
                 for (ii, it) in l.2[bi].iter().enumerate() {
                     if let Some(ev) = it.event {
-                        refs.push((li, ii));
-                        list.push((it, pitches(l.1, ev, it, st.written)));
+                        if it.first {
+                            for (g, gr) in l.1.events[&ev].grace.iter().enumerate() {
+                                refs.push((li, ii, grace_key(g, 0)));
+                                list.push((it, st.shown_grace(ev, gr)));
+                            }
+                        }
+                        refs.push((li, ii, 0));
+                        list.push((it, st.shown(l.1, ev, it)));
                     }
                 }
             }
@@ -510,7 +607,7 @@ fn all_accidentals(staves: &[Staff], bars: &[Bar], concert: bool) -> Accs {
             {
                 for (k, a) in a.into_iter().enumerate() {
                     if let Some(a) = a {
-                        m.insert((si, bi, r.0, r.1, k), a);
+                        m.insert((si, bi, r.0, r.1, r.2 + k), a);
                     }
                 }
             }
@@ -570,6 +667,12 @@ fn silent_run(s: &Score, staves: &[Staff], bars: &[Bar], i: usize) -> usize {
                 .next()
                 .is_none()
             && s.chords.range(bars[b].start..bars[b].end).next().is_none()
+            && staves.iter().all(|x| {
+                x.clefs
+                    .range(bars[b].start + 1..bars[b].end)
+                    .next()
+                    .is_none()
+            })
     };
     if !quiet(i) {
         return 1;
@@ -582,6 +685,9 @@ fn silent_run(s: &Score, staves: &[Staff], bars: &[Bar], i: usize) -> usize {
         && !s.rehearsal.contains_key(&bars[j].start)
         && !s.tempos.contains_key(&bars[j].start)
         && !s.barlines.contains_key(&bars[j].start)
+        && !s.endings.contains_key(&bars[j].start)
+        && !s.endings.values().any(|e| e.end == bars[j].start)
+        && !staves.iter().any(|x| x.clefs.contains_key(&bars[j].start))
     {
         j += 1;
     }
@@ -623,14 +729,13 @@ fn plan(
         if new_meter {
             head += 2.6;
         }
-        if s.barlines.get(&b.start) == Some(&Barline::RepeatStart) {
+        if s.starts_repeat(b.start) {
             head += 1.4;
         }
-        let tail = if s.barlines.get(&bars[bi + run - 1].end) == Some(&Barline::RepeatEnd) {
-            1.8
-        } else {
-            0.7
-        };
+        let close = bars[bi + run - 1].end;
+        let turns = |t: T| t < s.end && staves.iter().any(|x| x.clefs.contains_key(&t));
+        let tail =
+            if s.ends_repeat(close) { 1.8 } else { 0.7 } + if turns(close) { CLEF_W } else { 0.0 };
         if run > 1 {
             cells.push(Cell {
                 bars: (bi, bi + run),
@@ -663,6 +768,8 @@ fn plan(
                 .count()
                 > 1;
             let mut at: BTreeMap<T, Vec<(f64, i8)>> = BTreeMap::new();
+            let mut before: BTreeMap<T, f64> = BTreeMap::new();
+            let mut cross: BTreeMap<T, f64> = BTreeMap::new();
             for (li, l) in st.lanes.iter().enumerate() {
                 for (ii, it) in l.2[bi].iter().enumerate() {
                     if it.full_bar {
@@ -679,7 +786,20 @@ fn plan(
                     e.1 = e.1.max(right);
                     if let Some(ev) = it.event {
                         let ev_ = &l.1.events[&ev];
-                        let ps = pitches(l.1, ev, it, st.written);
+                        if it.first {
+                            let w = grace_w(accs, (si, bi, li, ii), ev_)
+                                + if ev_.arts.contains(&Art::Arpeggio) {
+                                    0.9
+                                } else {
+                                    0.0
+                                };
+                            let x = before.entry(it.t).or_insert(0.0f64);
+                            *x = x.max(w);
+                        }
+                        let ps = st.shown(l.1, ev, it);
+                        let mid = st.clef_at(it.t).bottom() + 4;
+                        let x = cross.entry(it.t).or_insert(0.0f64);
+                        *x = x.max(crossed(&ps, it, mid, two, li));
                         if ps.windows(2).any(|w| w[1].0.dia() - w[0].0.dia() == 1) {
                             e.1 = e.1.max(right + 1.1);
                         }
@@ -708,11 +828,24 @@ fn plan(
                 }
             }
             for (t, v) in at {
-                let c = acc_cols(&v);
-                let n = c.iter().map(|x| x.2).max().unwrap() + 1;
-                let w = v.iter().map(|x| acc_w(x.1)).fold(0.0, f64::max) * n as f64 + 0.25;
+                *before.entry(t).or_insert(0.0) += accs_w(&v);
+            }
+            for (t, w) in cross {
+                *before.entry(t).or_insert(0.0) += w;
+            }
+            for (t, w) in before {
                 let e = m.get_mut(&t).unwrap();
                 e.0 = e.0.max(w);
+            }
+        }
+        for st in staves {
+            for (&t, _) in st.clefs.range(b.start + 1..b.end) {
+                m.entry(t).or_insert((0.0, HEAD));
+            }
+        }
+        for (&t, e) in m.iter_mut() {
+            if t > b.start && turns(t) {
+                e.0 += CLEF_W;
             }
         }
         let ts: Vec<T> = m.keys().copied().collect();
@@ -851,6 +984,13 @@ fn glyph_box(g: &str) -> (f64, f64, f64) {
     match g {
         "clefG" => (4.4, 2.7, 2.7),
         "clefG8" => (4.4, 3.6, 2.7),
+        "clefG8a" => (5.3, 2.7, 2.7),
+        "clefF8" => (1.1, 3.0, 2.8),
+        "arp" => (1.2, 0.0, 0.5),
+        "ped" => (2.2, 0.1, 4.1),
+        "o8a" | "o8b" | "o15a" | "o15b" => (1.9, 0.1, 4.0),
+        "mord" | "mordup" => (1.3, 0.3, 2.9),
+        "caesura" => (2.1, 0.0, 1.6),
         "clefF" => (1.1, 2.6, 2.8),
         "clefC" => (2.0, 2.0, 2.8),
         x if x.starts_with("head") => (0.5, 0.5, 1.2),
@@ -863,6 +1003,44 @@ fn glyph_box(g: &str) -> (f64, f64, f64) {
         x if x.starts_with("acc") && x.len() < 6 => (1.4, 1.4, 1.0),
         _ => (0.8, 0.5, 1.0),
     }
+}
+
+/// Pairs of symbols printed on top of each other: heads, accidentals, rests, rolls and clefs.
+/// A measure of layout quality; a few are unavoidable in dense music.
+pub fn collisions(p: &Page) -> Vec<(&'static str, &'static str, f64, f64)> {
+    // left, top, right, bottom, drawn a little tight so that touching does not count
+    let mut v: Vec<(&'static str, [f64; 4])> = vec![];
+    for o in &p.ops {
+        let Op::Glyph(g, x, y, s) = o else { continue };
+        let (l, u, r, d) = match *g {
+            "head0" | "head1" => (0.15, 0.4, 1.5, 0.4),
+            "head2" | "head4" => (0.15, 0.4, 1.05, 0.4),
+            "acc1" | "acc0" => (0.15, 1.0, 0.8, 1.0),
+            "accm1" | "accm2" => (0.15, 0.9, 0.8, 0.5),
+            "acc2" => (0.15, 0.4, 0.9, 0.4),
+            "rest4" | "rest8" | "rest16" => (0.15, 0.9, 0.9, 0.9),
+            "arp" => (0.05, 1.0, 0.4, 0.0),
+            "clefG" | "clefF" | "clefC" if *s < 0.9 => (0.3, 0.9, 2.4, 0.9),
+            _ => continue,
+        };
+        v.push((g, [x + l * s, y - u * s, x + r * s, y + d * s]));
+    }
+    v.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+    let mut out = vec![];
+    for i in 0..v.len() {
+        for j in i + 1..v.len() {
+            let ((g, a), (h, b)) = (v[i], v[j]);
+            if b[0] >= a[2] {
+                break;
+            }
+            // Two voices may share one head.
+            let shared = g.starts_with("head") && h.starts_with("head");
+            if a[1] < b[3] && b[1] < a[3] && !shared && !(g == "arp" && h == "arp") {
+                out.push((g, h, a[0], a[1]));
+            }
+        }
+    }
+    out
 }
 
 struct Placed {
@@ -1040,9 +1218,10 @@ fn system(
         for (ci, c) in cells.iter().enumerate() {
             let xe = edges[ci].1;
             let kind = s.barlines.get(&bars[c.bars.1 - 1].end);
+            let closes = kind.is_some_and(|k| k.ends());
             for &(t, d) in &spans {
                 let ends = last && ci + 1 == cells.len();
-                if ends || kind == Some(&Barline::RepeatEnd) {
+                if ends || closes {
                     ops.push(Op::Line(xe - 0.85, t, xe - 0.85, d, 0.16));
                     ops.push(Op::Line(xe - 0.25, t, xe - 0.25, d, 0.5));
                 } else if kind == Some(&Barline::Double) {
@@ -1051,7 +1230,7 @@ fn system(
                 } else {
                     ops.push(Op::Line(xe, t, xe, d, 0.16));
                 }
-                if s.barlines.get(&bars[c.bars.0].start) == Some(&Barline::RepeatStart) {
+                if s.starts_repeat(bars[c.bars.0].start) {
                     let xs = edges[ci].0 + if ci == 0 { 0.0 } else { 0.25 };
                     ops.push(Op::Line(xs, t, xs, d, 0.5));
                     ops.push(Op::Line(xs + 0.6, t, xs + 0.6, d, 0.16));
@@ -1059,10 +1238,10 @@ fn system(
             }
             for y in &ys[a..=b] {
                 for dy in [1.5, 2.5] {
-                    if kind == Some(&Barline::RepeatEnd) {
+                    if closes {
                         ops.push(Op::Glyph("dot", xe - 1.65, y + dy, 1.0));
                     }
-                    if s.barlines.get(&bars[c.bars.0].start) == Some(&Barline::RepeatStart) {
+                    if s.starts_repeat(bars[c.bars.0].start) {
                         ops.push(Op::Glyph(
                             "dot",
                             edges[ci].0 + if ci == 0 { 0.9 } else { 1.15 },
@@ -1130,21 +1309,13 @@ fn staff(
     let mut ops: Vec<Op> = (0..5)
         .map(|i| Op::Line(ind, i as f64, end_x, i as f64, 0.12))
         .collect();
-    let base = st.clef.bottom();
-    let yof = |p: Pitch| 4.0 - (p.dia() - base) as f64 / 2.0;
+    let yof = |p: Pitch, t: T| 4.0 - (p.dia() - st.clef_at(t).bottom()) as f64 / 2.0;
     // Clef, key, meter.
-    let (cg, cy) = match st.clef {
-        Clef::Treble => ("clefG", 3.0),
-        Clef::Treble8 => ("clefG8", 3.0),
-        Clef::Bass => ("clefF", 1.0),
-        Clef::Alto => ("clefC", 2.0),
-        Clef::Tenor => ("clefC", 1.0),
-        Clef::Percussion => ("clefP", 2.0),
-    };
-    ops.push(Op::Glyph(cg, ind + 0.55, cy, 1.0));
     let b0 = &bars[cells[0].bars.0];
+    let (cg, cy) = clef(st.clef_at(b0.start));
+    ops.push(Op::Glyph(cg, ind + 0.55, cy, 1.0));
     let k0 = key_for(st, b0.key, o.concert);
-    key(&mut ops, st.clef, k0, 0, ind + 3.7);
+    key(&mut ops, st.clef_at(b0.start), k0, 0, ind + 3.7);
     if first || cells[0].new_meter {
         meter(
             &mut ops,
@@ -1156,22 +1327,28 @@ fn staff(
     for (ci, c) in cells.iter().enumerate() {
         let b = &bars[c.bars.0];
         if ci > 0 {
-            let mut x = edges[ci].0
-                + 0.9
-                + if s.barlines.get(&b.start) == Some(&Barline::RepeatStart) {
-                    1.4
-                } else {
-                    0.0
-                };
+            let mut x = edges[ci].0 + 0.9 + if s.starts_repeat(b.start) { 1.4 } else { 0.0 };
             if c.new_key {
                 let old = key_for(st, bars[c.bars.0 - 1].key, o.concert);
                 let k = key_for(st, b.key, o.concert);
-                key(&mut ops, st.clef, k, old, x);
+                key(&mut ops, st.clef_at(b.start), k, old, x);
                 x += key_w(k).max(key_w(old)) + 0.3;
             }
             if c.new_meter {
                 meter(&mut ops, &b.meter, x);
             }
+        }
+        // A new clef goes before the barline, or before the note it is for; either way, small.
+        let close = bars[c.bars.1 - 1].end;
+        for (&t, &k) in st.clefs.range(b.start + 1..=close).filter(|x| *x.0 < s.end) {
+            let (g, y) = clef(k);
+            let x = if t == close {
+                edges[ci].1 - c.tail + 0.1
+            } else {
+                let left = c.cols.iter().find(|x| x.t == t).map_or(0.0, |x| x.left);
+                pos[ci][&t] - left
+            };
+            ops.push(Op::Glyph(g, x, y, 0.75));
         }
         if c.bars.1 - c.bars.0 > 1 {
             let (a, z) = (pos[ci][&b.start], edges[ci].1 - c.tail - 0.4);
@@ -1189,6 +1366,25 @@ fn staff(
             .count();
         let mut acc_here: BTreeMap<T, Vec<(f64, i8)>> = BTreeMap::new();
         let mut heads_at: HashMap<T, Vec<(i32, u16)>> = HashMap::new();
+        let mut cross: HashMap<T, f64> = HashMap::new();
+        // Where a rest must go to stay clear of what the other voices are playing meanwhile.
+        let clear = |li: usize, it: &Item| -> f64 {
+            let others = st.lanes.iter().enumerate().filter(|l| l.0 != li);
+            let ys = others.flat_map(|(_, l)| {
+                l.2[bi]
+                    .iter()
+                    .filter(|x| x.event.is_some() && x.t < it.t + it.dur && x.t + x.dur > it.t)
+                    .filter(|x| x.t >= it.t || pos[ci][&it.t] - pos[ci][&x.t] < 2.0)
+                    .flat_map(|x| st.shown(l.1, x.event.unwrap(), x))
+                    .map(|p| yof(p.0, it.t))
+            });
+            // Whole spaces only, so that rests keep their place against the lines.
+            if li.is_multiple_of(2) {
+                ys.fold(-2.0f64, |a, y| a.min((y - 4.0).floor()))
+            } else {
+                ys.fold(2.0f64, |a, y| a.max(y.ceil()))
+            }
+        };
         if st.lanes.is_empty() {
             ops.push(Op::Glyph(
                 "rest1",
@@ -1212,15 +1408,7 @@ fn staff(
                     if li > 0 && it.tuplet.is_none() {
                         continue;
                     }
-                    let dy = if active > 1 {
-                        if li == 0 {
-                            -2.0
-                        } else {
-                            2.0
-                        }
-                    } else {
-                        0.0
-                    };
+                    let dy = if active > 1 { clear(li, it) } else { 0.0 };
                     let g = rest(it.base);
                     ops.push(Op::Glyph(
                         g,
@@ -1246,9 +1434,12 @@ fn staff(
                     });
                     continue;
                 };
-                let ps = pitches(l.1, ev, it, st.written);
+                let ps = st.shown(l.1, ev, it);
+                let mid = st.clef_at(it.t).bottom() + 4;
+                let c = cross.entry(it.t).or_insert(0.0);
+                *c = c.max(crossed(&ps, it, mid, active > 1, li));
                 let mut hs: Vec<(f64, f64, Pitch)> =
-                    ps.iter().map(|p| (x, yof(p.0), p.0)).collect();
+                    ps.iter().map(|p| (x, yof(p.0, it.t), p.0)).collect();
                 let w = if it.base <= 1 { 1.69 } else { HEAD };
                 // Two voices that would touch: the lower one moves aside.
                 if li > 0 {
@@ -1300,16 +1491,51 @@ fn staff(
                 });
             }
         }
-        for (t, v) in acc_here {
-            let x = pos[ci][&t];
-            for (y, a, col) in acc_cols(&v) {
-                let g = match a {
-                    2 => "acc2",
-                    1 => "acc1",
-                    0 => "acc0",
-                    -1 => "accm1",
-                    _ => "accm2",
+        // Rolls stand left of the accidentals, grace notes left of those.
+        for (li, l) in st.lanes.iter().enumerate() {
+            for (ii, it) in l.2[bi].iter().enumerate() {
+                let Some(ev) = it.event.filter(|_| it.first) else {
+                    continue;
                 };
+                let e = &l.1.events[&ev];
+                let mut x = pos[ci][&it.t]
+                    - cross.get(&it.t).copied().unwrap_or(0.0)
+                    - acc_here.get(&it.t).map_or(0.0, |v| accs_w(v));
+                if e.arts.contains(&Art::Arpeggio) {
+                    let ps = st.shown(l.1, ev, it);
+                    let ys: Vec<f64> = ps.iter().map(|p| yof(p.0, it.t)).collect();
+                    let mut y = ys[0] + 0.5;
+                    let top = ys[ys.len() - 1] - 0.3;
+                    x -= 0.9;
+                    while y > top {
+                        ops.push(Op::Glyph("arp", x + 0.1, y, 1.0));
+                        y -= 1.0;
+                    }
+                }
+                if !e.grace.is_empty() {
+                    let up = active < 2 || li % 2 == 0;
+                    let main = placed.iter().rfind(|p| (p.li, p.bi, p.ii) == (li, bi, ii));
+                    let to = main.map_or((x, 2.0), |p| (p.x + p.w / 2.0, p.bot));
+                    let x0 = x - grace_w(accs, (si, bi, li, ii), e);
+                    let y = |p: Pitch| yof(p, it.t);
+                    graces(
+                        &mut ops,
+                        st,
+                        accs,
+                        (si, bi, li, ii),
+                        (ev, e),
+                        x0,
+                        up,
+                        &y,
+                        to,
+                    );
+                }
+            }
+        }
+        for (t, v) in acc_here {
+            let x = pos[ci][&t] - cross.get(&t).copied().unwrap_or(0.0);
+            for (y, a, col) in acc_cols(&v) {
+                let g = acc_glyph(a);
                 ops.push(Op::Glyph(g, x - 0.2 - acc_w(a) - col as f64 * 1.15, y, 1.0));
             }
         }
@@ -1383,6 +1609,7 @@ fn staff(
             2 => "head2",
             _ => "head4",
         };
+        let small = it.event.is_some_and(|e| st.lanes[p.li].1.events[&e].cue);
         let mut side = vec![false; p.heads.len()];
         if p.up {
             for k in 1..p.heads.len() {
@@ -1404,7 +1631,13 @@ fn staff(
             } else {
                 h.0
             };
-            ops.push(Op::Glyph(g, hx, h.1, 1.0));
+            if small {
+                // Keep the small head against the stem.
+                let dx = if p.up { p.w * (1.0 - SMALL) } else { 0.0 };
+                ops.push(Op::Glyph(g, hx + dx, h.1, SMALL));
+            } else {
+                ops.push(Op::Glyph(g, hx, h.1, 1.0));
+            }
             let mut y = 5.0;
             while y <= h.1 + 0.01 {
                 ops.push(Op::Line(hx - 0.4, y, hx + p.w + 0.4, y, 0.16));
@@ -1438,7 +1671,7 @@ fn staff(
         );
         let cx = p.x + p.w / 2.0;
         for a in &e.arts {
-            if (matches!(a, Art::Fermata) && it.cont) || (!matches!(a, Art::Fermata) && !it.first) {
+            if if a.at_end() { it.cont } else { !it.first } {
                 continue;
             }
             match a {
@@ -1462,6 +1695,26 @@ fn staff(
                     ops.push(Op::Glyph("trill", cx - 1.0, top, 1.0));
                     top -= 1.9;
                 }
+                Art::Turn | Art::InvertedTurn | Art::Mordent | Art::ShortTrill => {
+                    let (g, w) = match a {
+                        Art::Turn => ("turn", 1.84),
+                        Art::InvertedTurn => ("turninv", 1.84),
+                        Art::Mordent => ("mord", 2.92),
+                        _ => ("mordup", 2.92),
+                    };
+                    ops.push(Op::Glyph(g, cx - w / 2.0, top, 1.0));
+                    top -= 1.5;
+                }
+                Art::Breath => {
+                    let y = p.top.min(p.tip).min(0.0) - 0.4;
+                    ops.push(Op::Glyph("breath", p.x + p.w + 0.5, y, 1.0));
+                    hi = hi.min(y - 1.2);
+                }
+                Art::Caesura => {
+                    ops.push(Op::Glyph("caesura", p.x + p.w + 0.2, 1.0, 1.0));
+                    hi = hi.min(-1.4);
+                }
+                Art::Arpeggio => {}
                 Art::Marcato => {
                     ops.push(Op::Glyph("marc", cx - 0.5, top, 1.0));
                     top -= 1.3;
@@ -1477,6 +1730,8 @@ fn staff(
                     }
                     let (g, w) = match (a, p.up) {
                         (Art::Staccato, _) => ("stacc", 0.17),
+                        (Art::Staccatissimo, true) => ("stissB", 0.2),
+                        (Art::Staccatissimo, _) => ("stiss", 0.2),
                         (Art::Tenuto, _) => ("ten", 0.67),
                         (_, true) => ("accentB", 0.68),
                         _ => ("accent", 0.68),
@@ -1484,6 +1739,27 @@ fn staff(
                     ops.push(Op::Glyph(g, cx - w, head_side, 1.0));
                     head_side += d;
                 }
+            }
+        }
+        if e.tremolo > 0 {
+            const G: [&str; 4] = ["trem1", "trem2", "trem3", "trem4"];
+            let (x, y) = if it.base < 2 {
+                (cx, p.top - 2.0)
+            } else {
+                // Clear of the head on one side and of any flags or beams on the other.
+                let near = if p.up { p.top } else { p.bot };
+                let deep = (it.base.max(4).trailing_zeros() as f64 - 2.0) * 0.76;
+                let end = p.tip + if p.up { deep } else { -deep };
+                (p.stem_x, (near + if p.up { -0.6 } else { 0.6 } + end) / 2.0)
+            };
+            ops.push(Op::Glyph(G[e.tremolo.clamp(1, 4) as usize - 1], x, y, 1.0));
+            top = top.min(y - 1.6);
+        }
+        for g in e.grace.iter().filter(|_| it.first) {
+            for q in st.shown_grace(it.event.unwrap(), g) {
+                let y = yof(q.0, it.t);
+                hi = hi.min(y - 2.8);
+                lo = lo.max(y + 1.2);
             }
         }
         hi = hi.min(top);
@@ -1537,7 +1813,7 @@ fn staff(
                         d * (0.45 + (x2 - x1) * 0.045).min(1.1),
                     ));
                 }
-                if n == 0 && (!it.first || pitches(l.1, ev, it, st.written)[k].1) {
+                if n == 0 && (!it.first || st.shown(l.1, ev, it)[k].1) {
                     ops.push(Op::Arc(x_start, y, h.0 - 0.1, y, d * 0.55));
                 }
             }
@@ -1661,6 +1937,88 @@ fn staff(
             lo = lo.max(y + 0.9);
         }
     }
+    let xat = |t: T| -> Option<f64> {
+        for (ci, c) in cells.iter().enumerate() {
+            let (a, z) = (bars[c.bars.0].start, bars[c.bars.1 - 1].end);
+            if t < a || t >= z {
+                continue;
+            }
+            if let Some(x) = pos[ci].get(&t) {
+                return Some(*x);
+            }
+            let mut cols: Vec<(T, f64)> = pos[ci].iter().map(|x| (*x.0, *x.1)).collect();
+            cols.sort_by_key(|c| c.0);
+            cols.push((z, edges[ci].1));
+            for w in cols.windows(2) {
+                if t >= w[0].0 && t < w[1].0 {
+                    return Some(
+                        w[0].1 + (w[1].1 - w[0].1) * (t - w[0].0) as f64 / (w[1].0 - w[0].0) as f64,
+                    );
+                }
+            }
+        }
+        None
+    };
+    let (t0, t1) = (
+        bars[cells[0].bars.0].start,
+        bars[cells[cells.len() - 1].bars.1 - 1].end,
+    );
+    // Octave lines.
+    let pieces = |a: T, z: T| -> Option<(f64, f64, bool, bool)> {
+        // Left, right, begins on this line, ends on this line.
+        if z <= t0 || a >= t1 {
+            return None;
+        }
+        let x1 = if a < t0 { x_start } else { xat(a)? };
+        let end_bar = cells
+            .iter()
+            .position(|c| bars[c.bars.1 - 1].end == z)
+            .map(|ci| edges[ci].1 - 0.6);
+        let x2 = if z > t1 {
+            x_stop
+        } else {
+            end_bar.or_else(|| xat(z).map(|x| x - 0.5))?
+        };
+        Some((x1, x2.max(x1 + 0.6), a >= t0, z <= t1))
+    };
+    for (&t, ms) in st.part.marks.range(..t1) {
+        for m in ms {
+            let Mark::Octave { staff, shift, end } = m else {
+                continue;
+            };
+            let Some((x1, x2, _, done)) = pieces(t, *end).filter(|_| *staff == st.no) else {
+                continue;
+            };
+            let up = *shift > 0;
+            let (g, w) = match (up, shift.abs()) {
+                (true, 1) => ("o8a", 3.6),
+                (true, _) => ("o15a", 5.3),
+                (_, 1) => ("o8b", 3.2),
+                _ => ("o15b", 5.0),
+            };
+            let y = if up {
+                hi.min(-1.0) - 0.6
+            } else {
+                lo.max(5.0) + 2.4
+            };
+            let line = if up { y - 1.5 } else { y };
+            ops.push(Op::Glyph(g, x1 - 0.2, y, 1.0));
+            let mut x = x1 + w + 0.2;
+            while x < x2 - 0.3 {
+                ops.push(Op::Line(x, line, (x + 0.8).min(x2), line, 0.12));
+                x += 1.4;
+            }
+            if done && x2 > x1 + w {
+                let hook = if up { 1.0 } else { -1.0 };
+                ops.push(Op::Line(x2, line, x2, line + hook, 0.12));
+            }
+            if up {
+                hi = hi.min(y - 2.2);
+            } else {
+                lo = lo.max(y + 0.4);
+            }
+        }
+    }
     // Words under the notes.
     let sung = st
         .lanes
@@ -1725,32 +2083,6 @@ fn staff(
         // Row heights are already in the ops; dynamics go above sung staves.
     }
     // Dynamics, hairpins and text belong to the player's first staff.
-    let xat = |t: T| -> Option<f64> {
-        for (ci, c) in cells.iter().enumerate() {
-            let (a, z) = (bars[c.bars.0].start, bars[c.bars.1 - 1].end);
-            if t < a || t >= z {
-                continue;
-            }
-            if let Some(x) = pos[ci].get(&t) {
-                return Some(*x);
-            }
-            let mut cols: Vec<(T, f64)> = pos[ci].iter().map(|x| (*x.0, *x.1)).collect();
-            cols.sort_by_key(|c| c.0);
-            cols.push((z, edges[ci].1));
-            for w in cols.windows(2) {
-                if t >= w[0].0 && t < w[1].0 {
-                    return Some(
-                        w[0].1 + (w[1].1 - w[0].1) * (t - w[0].0) as f64 / (w[1].0 - w[0].0) as f64,
-                    );
-                }
-            }
-        }
-        None
-    };
-    let (t0, t1) = (
-        bars[cells[0].bars.0].start,
-        bars[cells[cells.len() - 1].bars.1 - 1].end,
-    );
     if st.no == 0 {
         let has_dyn = st.part.marks.range(..t1).any(|(t, m)| {
             m.iter().any(|m| match m {
@@ -1768,12 +2100,14 @@ fn staff(
             hi = y - 1.4;
         }
         let mut text_hi = hi;
-        for (&t, ms) in st.part.marks.range(..t1) {
+        for (&t, ms) in st.part.marks.range(..=t1) {
+            // Several dynamics at one moment stand side by side.
+            let mut along = 0.0;
             for m in ms {
                 match m {
                     Mark::Dynamic(d) => {
                         if let Some(x) = xat(t) {
-                            let mut cx = x - 0.4;
+                            let mut cx = x - 0.4 + along;
                             for ch in d.chars() {
                                 let (g, w) = match ch {
                                     'p' => ("dynp", 1.27),
@@ -1787,10 +2121,11 @@ fn staff(
                                 ops.push(Op::Glyph(g, cx, y, 1.0));
                                 cx += w;
                             }
+                            along = cx - x + 1.0;
                         }
                     }
                     Mark::Hairpin { grow, end } => {
-                        if *end <= t0 {
+                        if *end <= t0 || t >= t1 {
                             continue;
                         }
                         let dw = |t: T| {
@@ -1814,6 +2149,18 @@ fn staff(
                             ops.push(Op::Line(a, ym + h1, z, ym + h2, 0.13));
                         }
                     }
+                    Mark::Pedal { .. } | Mark::Octave { .. } => {}
+                    Mark::Text(x) if t == s.end && t == t1 => {
+                        ops.push(Op::Text {
+                            x: end_x,
+                            y: hi - 0.7,
+                            size: 2.0,
+                            anchor: Anchor::End,
+                            face: Face::Italic,
+                            s: x.clone(),
+                        });
+                        text_hi = text_hi.min(hi - 2.6);
+                    }
                     Mark::Text(x) => {
                         if let Some(px) = xat(t) {
                             ops.push(Op::Text {
@@ -1831,6 +2178,50 @@ fn staff(
             }
         }
         hi = text_hi;
+    }
+    if st.no as usize + 1 == st.part.clefs.len() {
+        // Pedalling: "Ped." where there is room, then a line; a new pedal shows as a notch.
+        let downs: Vec<(T, T)> = st
+            .part
+            .marks
+            .range(..t1)
+            .flat_map(|(t, m)| m.iter().map(|m| (*t, m)))
+            .filter_map(|(t, m)| match m {
+                Mark::Pedal { end } if *end > t0 => Some((t, *end)),
+                _ => None,
+            })
+            .collect();
+        if !downs.is_empty() {
+            let y = extent(&ops).3.max(5.0) + 2.6;
+            for &(a, z) in &downs {
+                let Some((x1, x2, begins, done)) = pieces(a, z) else {
+                    continue;
+                };
+                let after = downs.iter().any(|d| d.0 == z);
+                let notch = downs.iter().any(|d| d.1 == a) && begins;
+                let mut x = x1;
+                if notch {
+                    // The other half of the notch the last pedal began.
+                    ops.push(Op::Line(x1, y - 1.0, x1 + 0.5, y, 0.14));
+                    x = x1 + 0.5;
+                } else if begins && x2 - x1 > 5.2 {
+                    ops.push(Op::Glyph("ped", x1 - 0.2, y, 1.0));
+                    x = x1 + 4.2;
+                } else if begins {
+                    ops.push(Op::Line(x1, y, x1, y - 1.0, 0.14));
+                }
+                let next = if after && z < t1 { xat(z) } else { None };
+                if let Some(n) = next {
+                    ops.push(Op::Line(x, y, (n - 0.5).max(x), y, 0.14));
+                    ops.push(Op::Line((n - 0.5).max(x), y, n, y - 1.0, 0.14));
+                } else {
+                    ops.push(Op::Line(x, y, x2, y, 0.14));
+                    if done {
+                        ops.push(Op::Line(x2, y, x2, y - 1.0, 0.14));
+                    }
+                }
+            }
+        }
     }
     if top_staff {
         let mut y = hi.min(-1.0) - 1.2;
@@ -1897,8 +2288,152 @@ fn staff(
                 });
             }
         }
+        // Ending brackets go above everything else on the line.
+        let y = extent(&ops).1.min(-1.5) - 0.8;
+        for (&t, e) in s.endings.range(..t1).filter(|x| x.1.end > t0) {
+            let x1 = cells
+                .iter()
+                .position(|c| bars[c.bars.0].start == t)
+                .map_or(ind + 0.2, |ci| {
+                    edges[ci].0 + if ci == 0 { 0.2 } else { 0.35 }
+                });
+            let x2 = cells
+                .iter()
+                .position(|c| bars[c.bars.1 - 1].end == e.end)
+                .map_or(end_x, |ci| edges[ci].1 - 0.35);
+            ops.push(Op::Line(x1, y - 2.0, x2, y - 2.0, 0.16));
+            if t >= t0 {
+                ops.push(Op::Line(x1, y - 2.0, x1, y, 0.16));
+                let n: Vec<String> = e.numbers.iter().map(|n| format!("{n}.")).collect();
+                ops.push(Op::Text {
+                    x: x1 + 0.5,
+                    y: y - 0.2,
+                    size: 1.9,
+                    anchor: Anchor::Start,
+                    face: Face::Roman,
+                    s: n.join(" "),
+                });
+            }
+            if e.end <= t1 && !e.open {
+                ops.push(Op::Line(x2, y - 2.0, x2, y, 0.16));
+            }
+        }
     }
     ops
+}
+/// The sign for a clef, and the line it sits on.
+fn clef(c: Clef) -> (&'static str, f64) {
+    match c {
+        Clef::Treble => ("clefG", 3.0),
+        Clef::Treble8 => ("clefG8", 3.0),
+        Clef::Treble8Up => ("clefG8a", 3.0),
+        Clef::Bass => ("clefF", 1.0),
+        Clef::Bass8 => ("clefF8", 1.0),
+        Clef::Alto => ("clefC", 2.0),
+        Clef::Tenor => ("clefC", 1.0),
+        Clef::Percussion => ("clefP", 2.0),
+    }
+}
+/// The small notes before a main note, starting at `x`. `to` is the middle of the main note's head.
+#[allow(clippy::too_many_arguments)]
+fn graces(
+    ops: &mut Vec<Op>,
+    st: &Staff,
+    accs: &Accs,
+    at: (usize, usize, usize, usize),
+    (ev, e): (T, &Event),
+    mut x: f64,
+    up: bool,
+    yof: &dyn Fn(Pitch) -> f64,
+    to: (f64, f64),
+) {
+    let w = HEAD * SMALL;
+    let sg = if up { -1.0 } else { 1.0 };
+    // Stem position and the ends of the chord nearest the head and the tip.
+    let mut stems: Vec<(f64, f64, f64)> = vec![];
+    let mut slur = None;
+    for (g, gr) in e.grace.iter().enumerate() {
+        let (acc, step) = grace_step(accs, at, g, gr);
+        let hx = x + acc;
+        let ps = st.shown_grace(ev, gr);
+        let mut prev: Option<(i32, bool)> = None;
+        for (k, (p, _)) in ps.iter().enumerate() {
+            let y = yof(*p);
+            if let Some(a) = accs.get(&(at.0, at.1, at.2, at.3, grace_key(g, k))) {
+                ops.push(Op::Glyph(acc_glyph(*a), x, y, SMALL));
+            }
+            let side = prev.is_some_and(|(d, s)| p.dia() - d <= 1 && !s);
+            prev = Some((p.dia(), side));
+            let px = hx + if side { w - 0.06 } else { 0.0 };
+            ops.push(Op::Glyph(
+                if gr.value == 2 { "head2" } else { "head4" },
+                px,
+                y,
+                SMALL,
+            ));
+            let mut l = 5.0;
+            while l <= y + 0.01 {
+                ops.push(Op::Line(px - 0.25, l, px + w + 0.25, l, 0.13));
+                l += 1.0;
+            }
+            let mut l = -1.0;
+            while l >= y - 0.01 {
+                ops.push(Op::Line(px - 0.25, l, px + w + 0.25, l, 0.13));
+                l -= 1.0;
+            }
+        }
+        let (low, high) = (yof(ps[0].0), yof(ps[ps.len() - 1].0));
+        let (root, near) = if up { (low, high) } else { (high, low) };
+        stems.push((if up { hx + w - 0.05 } else { hx + 0.05 }, root, near));
+        if gr.slur {
+            slur = Some((hx + w / 2.0, low));
+        }
+        x += step;
+    }
+    let beamed = e.grace.len() > 1 && e.grace.iter().all(|g| g.value >= 8);
+    let far = stems.iter().map(|s| s.2 * sg).fold(f64::MIN, f64::max);
+    for (g, s) in e.grace.iter().zip(&stems) {
+        let tip = if beamed { far * sg } else { s.2 } + 2.4 * sg;
+        ops.push(Op::Line(s.0, s.1, s.0, tip, 0.1));
+        if !beamed && g.value >= 8 {
+            ops.push(Op::Glyph(flag(g.value, up), s.0 - 0.04, tip, SMALL));
+        }
+        if g.slash && (!beamed || s.0 == stems[0].0) {
+            let m = tip - sg * 0.9;
+            ops.push(Op::Line(
+                s.0 - 0.6,
+                m - sg * 0.45,
+                s.0 + 0.75,
+                m + sg * 0.45,
+                0.1,
+            ));
+        }
+    }
+    if beamed {
+        let (a, z) = (stems[0].0 - 0.05, stems[stems.len() - 1].0 + 0.05);
+        let n = e.grace.iter().map(|g| g.value).min().unwrap_or(8);
+        for l in 0..n.trailing_zeros().saturating_sub(2) {
+            let y = (far + 2.4) * sg - sg * l as f64 * 0.52;
+            ops.push(Op::Poly(vec![
+                (a, y),
+                (z, y),
+                (z, y - sg * 0.33),
+                (a, y - sg * 0.33),
+            ]));
+        }
+    }
+    if let Some((sx, sy)) = slur {
+        ops.push(Op::Arc(sx, sy + 0.6, to.0 - 0.3, to.1 + 0.7, 0.7));
+    }
+}
+fn acc_glyph(a: i8) -> &'static str {
+    match a {
+        2 => "acc2",
+        1 => "acc1",
+        0 => "acc0",
+        -1 => "accm1",
+        _ => "accm2",
+    }
 }
 fn key_max(st: &Staff, k: i8, o: &Options) -> f64 {
     key_w(key_for(st, k, o.concert))
@@ -1907,7 +2442,7 @@ fn key(ops: &mut Vec<Op>, c: Clef, k: i8, old: i8, x: f64) {
     const SH: [i32; 7] = [8, 5, 9, 6, 3, 7, 4];
     const FL: [i32; 7] = [4, 7, 3, 6, 2, 5, 1];
     let shift = match c {
-        Clef::Bass => -2,
+        Clef::Bass | Clef::Bass8 => -2,
         Clef::Alto => -1,
         Clef::Tenor => 1,
         _ => 0,

@@ -109,6 +109,35 @@ pub enum Art {
     Marcato,
     Fermata,
     Trill,
+    Staccatissimo,
+    Turn,
+    InvertedTurn,
+    /// With the stroke: down and back.
+    Mordent,
+    /// Without the stroke: up and back.
+    ShortTrill,
+    /// A chord rolled from the bottom up.
+    Arpeggio,
+    Breath,
+    Caesura,
+}
+impl Art {
+    /// Belongs to the end of a note, so it stays with the last piece when a note is split.
+    pub fn at_end(self) -> bool {
+        matches!(self, Art::Fermata | Art::Breath | Art::Caesura)
+    }
+}
+/// A small note or chord squeezed in before an event. It takes no time of its own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grace {
+    pub notes: Vec<Pitch>,
+    /// Written value: 4 quarter, 8 eighth, 16 …
+    pub value: u16,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slash: bool,
+    /// A slur runs from here to the main note.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slur: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lyric {
@@ -129,6 +158,14 @@ pub struct Event {
     pub slur_start: u8,
     #[serde(default, skip_serializing_if = "is0")]
     pub slur_stop: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grace: Vec<Grace>,
+    /// Strokes through the stem: the note is repeated quickly. 0 to 4.
+    #[serde(default, skip_serializing_if = "is0")]
+    pub tremolo: u8,
+    /// Another player's music, printed small as a guide and not played.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cue: bool,
 }
 fn is0(v: &u8) -> bool {
     *v == 0
@@ -172,7 +209,9 @@ impl Voice {
 pub enum Clef {
     Treble,
     Treble8,
+    Treble8Up,
     Bass,
+    Bass8,
     Alto,
     Tenor,
     Percussion,
@@ -183,7 +222,9 @@ impl Clef {
         match self {
             Clef::Treble | Clef::Percussion => 30,
             Clef::Treble8 => 23,
+            Clef::Treble8Up => 37,
             Clef::Bass => 18,
+            Clef::Bass8 => 11,
             Clef::Alto => 24,
             Clef::Tenor => 22,
         }
@@ -193,7 +234,19 @@ impl Clef {
 pub enum Mark {
     Dynamic(String),
     Text(String),
-    Hairpin { grow: bool, end: T },
+    Hairpin {
+        grow: bool,
+        end: T,
+    },
+    Pedal {
+        end: T,
+    },
+    /// Notes starting before `end` on this staff are printed `shift` octaves lower than they sound.
+    Octave {
+        staff: u8,
+        shift: i8,
+        end: T,
+    },
 }
 
 pub type Lane = (u8, u8);
@@ -213,6 +266,20 @@ pub struct Part {
     #[serde(with = "lanes")]
     pub voices: BTreeMap<Lane, Voice>,
     pub marks: BTreeMap<T, Vec<Mark>>,
+    /// Clefs that change along the way, as (staff, new clef).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clef_changes: BTreeMap<T, Vec<(u8, Clef)>>,
+}
+impl Part {
+    /// Every clef of one staff in order; the first is at 0.
+    pub fn clef_line(&self, staff: u8) -> BTreeMap<T, Clef> {
+        let first = self.clefs.get(staff as usize).copied();
+        let mut m = BTreeMap::from([(0, first.unwrap_or(Clef::Treble))]);
+        for (&t, v) in &self.clef_changes {
+            m.extend(v.iter().filter(|c| c.0 == staff).map(|c| (t, c.1)));
+        }
+        m
+    }
 }
 mod lanes {
     use super::*;
@@ -261,6 +328,25 @@ pub enum Barline {
     RepeatStart,
     RepeatEnd,
     Double,
+    /// One repeat ends and the next begins.
+    RepeatBoth,
+}
+impl Barline {
+    pub fn starts(self) -> bool {
+        matches!(self, Barline::RepeatStart | Barline::RepeatBoth)
+    }
+    pub fn ends(self) -> bool {
+        matches!(self, Barline::RepeatEnd | Barline::RepeatBoth)
+    }
+}
+/// First, second and later endings: played only on the numbered times through.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ending {
+    pub end: T,
+    pub numbers: Vec<u8>,
+    /// The bracket has no closing hook.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
 }
 
 /// A saved alternative for a passage.
@@ -289,6 +375,9 @@ pub struct Score {
     /// Length of an opening incomplete bar, or 0.
     pub pickup: T,
     pub meters: BTreeMap<T, Meter>,
+    /// Bars that are longer or shorter than their meter says.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub odd_bars: BTreeMap<T, OddBar>,
     /// Sharps positive, flats negative; sounding key.
     pub keys: BTreeMap<T, i8>,
     /// Quarter notes per minute.
@@ -296,6 +385,8 @@ pub struct Score {
     pub chords: BTreeMap<T, String>,
     pub rehearsal: BTreeMap<T, String>,
     pub barlines: BTreeMap<T, Barline>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub endings: BTreeMap<T, Ending>,
     pub takes: BTreeMap<u32, TakeSet>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -306,6 +397,16 @@ pub struct Bar {
     pub key: i8,
     pub number: u32,
     pub pickup: bool,
+    /// False for a pickup, or the second half of a bar split by a repeat.
+    pub counted: bool,
+    /// How far into a full bar this one begins, so beats fall in the right places.
+    pub shift: T,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OddBar {
+    pub len: T,
+    /// Takes a bar number of its own.
+    pub counted: bool,
 }
 
 impl Default for Score {
@@ -317,11 +418,13 @@ impl Default for Score {
             end: 0,
             pickup: 0,
             meters: BTreeMap::from([(0, Meter { num: 4, den: 4 })]),
+            odd_bars: BTreeMap::new(),
             keys: BTreeMap::from([(0, 0)]),
             tempos: BTreeMap::from([(0, 96)]),
             chords: BTreeMap::new(),
             rehearsal: BTreeMap::new(),
             barlines: BTreeMap::new(),
+            endings: BTreeMap::new(),
             takes: BTreeMap::new(),
         }
     }
@@ -333,6 +436,12 @@ impl Score {
     pub fn part_mut(&mut self, id: u32) -> Option<&mut Part> {
         self.parts.iter_mut().find(|p| p.id == id)
     }
+    pub fn starts_repeat(&self, t: T) -> bool {
+        self.barlines.get(&t).is_some_and(|b| b.starts())
+    }
+    pub fn ends_repeat(&self, t: T) -> bool {
+        self.barlines.get(&t).is_some_and(|b| b.ends())
+    }
     pub fn key_at(&self, t: T) -> i8 {
         self.keys.range(..=t).next_back().map_or(0, |k| *k.1)
     }
@@ -343,16 +452,39 @@ impl Score {
             .map_or(Meter { num: 4, den: 4 }, |m| m.1.clone())
     }
     pub fn bars(&self) -> Vec<Bar> {
-        let mut v = vec![];
-        let (mut t, mut n) = (0, if self.pickup > 0 { 0 } else { 1 });
+        let mut v: Vec<Bar> = vec![];
+        let (mut t, mut n) = (0, 0);
         while t < self.end.max(1) {
             let meter = self.meter_at(t);
             let pickup = t == 0 && self.pickup > 0;
-            let mut end = t + if pickup { self.pickup } else { meter.bar() };
+            let odd = self.odd_bars.get(&t).filter(|o| o.len > 0 && !pickup);
+            let full = meter.bar();
+            let mut end = t + if pickup {
+                self.pickup
+            } else {
+                odd.map_or(full, |o| o.len)
+            };
             // A meter change always starts a new bar, even if that cuts the previous one short.
             if let Some((&c, _)) = self.meters.range(t + 1..end).next() {
                 end = c;
             }
+            let counted = !pickup && odd.is_none_or(|o| o.counted);
+            if counted {
+                n += 1;
+            }
+            let shift = if pickup {
+                (full - (end - t)).max(0)
+            } else if counted {
+                0
+            } else {
+                // The rest of a split bar carries on from where the first half stopped.
+                let before = v.last().map_or(0, |b| b.shift + b.end - b.start);
+                if before + (end - t) <= full {
+                    before
+                } else {
+                    0
+                }
+            };
             v.push(Bar {
                 start: t,
                 end,
@@ -360,9 +492,10 @@ impl Score {
                 meter,
                 number: n,
                 pickup,
+                counted,
+                shift,
             });
             t = end;
-            n += 1;
         }
         v
     }

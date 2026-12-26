@@ -215,5 +215,6 @@ pub fn make(id: u32, name: &str) -> Option<Part> {
         range: r.6,
         voices: Default::default(),
         marks: Default::default(),
+        clef_changes: Default::default(),
     })
 }

@@ -19,11 +19,19 @@ pub enum Edit {
         marks: Vec<Mark>,
     },
     Meter(T, Option<Meter>),
+    OddBar(T, Option<OddBar>),
     Key(T, Option<i8>),
     Tempo(T, Option<u32>),
     Chord(T, Option<String>),
     Rehearsal(T, Option<String>),
     Barline(T, Option<Barline>),
+    Ending(T, Option<Ending>),
+    /// Every clef change at one moment, as (staff, clef); empty for none.
+    Clefs {
+        part: u32,
+        at: T,
+        clefs: Vec<(u8, Clef)>,
+    },
     End(T),
     Pickup(T),
     Title(String, String),
@@ -107,11 +115,35 @@ fn apply(s: &mut Score, e: Edit) -> Result<Edit, EditError> {
             }
         }
         Edit::Meter(t, v) => Edit::Meter(t, swap(&mut s.meters, t, v)),
+        Edit::OddBar(t, v) => {
+            if v.is_some_and(|b| b.len <= 0) {
+                return Err(EditError::BadLength);
+            }
+            Edit::OddBar(t, swap(&mut s.odd_bars, t, v))
+        }
         Edit::Key(t, v) => Edit::Key(t, swap(&mut s.keys, t, v)),
         Edit::Tempo(t, v) => Edit::Tempo(t, swap(&mut s.tempos, t, v)),
         Edit::Chord(t, v) => Edit::Chord(t, swap(&mut s.chords, t, v)),
         Edit::Rehearsal(t, v) => Edit::Rehearsal(t, swap(&mut s.rehearsal, t, v)),
         Edit::Barline(t, v) => Edit::Barline(t, swap(&mut s.barlines, t, v)),
+        Edit::Ending(t, v) => {
+            if v.as_ref().is_some_and(|e| e.end <= t) {
+                return Err(EditError::BadRange);
+            }
+            Edit::Ending(t, swap(&mut s.endings, t, v))
+        }
+        Edit::Clefs { part, at, clefs } => {
+            let p = s.part_mut(part).ok_or(EditError::NoSuchPart(part))?;
+            if at <= 0 || clefs.iter().any(|c| c.0 as usize >= p.clefs.len()) {
+                return Err(EditError::BadRange);
+            }
+            let new = (!clefs.is_empty()).then_some(clefs);
+            Edit::Clefs {
+                part,
+                at,
+                clefs: swap(&mut p.clef_changes, at, new).unwrap_or_default(),
+            }
+        }
         Edit::End(t) => Edit::End(std::mem::replace(&mut s.end, t)),
         Edit::Pickup(t) => Edit::Pickup(std::mem::replace(&mut s.pickup, t)),
         Edit::Title(a, b) => Edit::Title(
@@ -269,6 +301,7 @@ impl Editor {
                 h.dur = end - to;
                 h.lyrics.clear();
                 h.slur_start = 0;
+                h.grace.clear();
                 h.arts.clear();
                 if !v.events.contains_key(&to) {
                     music.events.insert(to, h);
@@ -333,6 +366,9 @@ impl Editor {
                 for e in music.events.values_mut() {
                     for n in &mut e.notes {
                         n.pitch = n.pitch.transpose(by);
+                    }
+                    for p in e.grace.iter_mut().flat_map(|g| &mut g.notes) {
+                        *p = p.transpose(by);
                     }
                 }
                 edits.push(Edit::Voice {
@@ -450,6 +486,8 @@ impl Editor {
                         let mut x = Event {
                             dur: w[1] - w[0],
                             notes: e.notes.clone(),
+                            tremolo: e.tremolo,
+                            cue: e.cue,
                             ..Default::default()
                         };
                         if !last {
@@ -460,18 +498,12 @@ impl Editor {
                         if i == 0 {
                             x.lyrics = e.lyrics.clone();
                             x.slur_start = e.slur_start;
-                            x.arts = e
-                                .arts
-                                .iter()
-                                .copied()
-                                .filter(|a| *a != Art::Fermata)
-                                .collect();
+                            x.grace = e.grace.clone();
+                            x.arts = e.arts.iter().copied().filter(|a| !a.at_end()).collect();
                         }
                         if last {
                             x.slur_stop = e.slur_stop;
-                            if e.arts.contains(&Art::Fermata) {
-                                x.arts.push(Art::Fermata);
-                            }
+                            x.arts.extend(e.arts.iter().copied().filter(|a| a.at_end()));
                         }
                         music.events.insert(w[0], x);
                     }
@@ -639,6 +671,7 @@ impl Score {
             pickup: self.pickup,
             meters: self.meters.clone(),
             keys: self.keys.clone(),
+            odd_bars: self.odd_bars.clone(),
             ..Default::default()
         }
     }

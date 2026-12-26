@@ -26,31 +26,71 @@ fn track(mut ev: Vec<(T, u8, Vec<u8>)>) -> Vec<u8> {
     o.extend(d);
     o
 }
-/// Score ranges in the order they are played.
+/// Score ranges in the order they are played, with repeats and numbered endings followed.
 pub fn play_order(s: &Score) -> Vec<(T, T)> {
-    let (mut v, mut from, mut open) = (vec![], 0, 0);
-    for (&t, b) in &s.barlines {
-        match b {
-            Barline::RepeatStart => {
-                if t > from {
-                    v.push((from, t));
-                    from = t;
-                }
-                open = t;
-            }
-            Barline::RepeatEnd if t > open => {
-                if t > from {
-                    v.push((from, t));
-                }
-                v.push((open, t));
-                from = t;
-                open = t;
-            }
-            _ => {}
+    let mut stops: Vec<T> = s
+        .barlines
+        .iter()
+        .filter(|b| b.1.starts() || b.1.ends())
+        .map(|b| *b.0)
+        .chain(s.endings.iter().flat_map(|(t, e)| [*t, e.end]))
+        .filter(|t| *t > 0 && *t < s.end)
+        .chain([s.end])
+        .collect();
+    stops.sort_unstable();
+    stops.dedup();
+    // How many times the passage closing at `t` is played.
+    let times = |t: T| -> u8 {
+        let Some((mut a, mut e)) = s.endings.range(..t).next_back().filter(|x| x.1.end >= t) else {
+            return 2;
+        };
+        while let Some(x) = s.endings.range(..a).next_back().filter(|x| x.1.end == *a) {
+            (a, e) = x;
         }
-    }
-    if s.end > from {
-        v.push((from, s.end));
+        let mut n = 2;
+        loop {
+            n = n.max(e.numbers.iter().copied().max().unwrap_or(1));
+            match s.endings.get(&e.end) {
+                Some(x) => e = x,
+                None => return n,
+            }
+        }
+    };
+    let mut v: Vec<(T, T)> = vec![];
+    let (mut at, mut open, mut pass) = (0, 0, 1u8);
+    let mut skipping = false;
+    while at < s.end && v.len() < 20_000 {
+        if s.starts_repeat(at) && at != open {
+            (open, pass) = (at, 1);
+        }
+        if let Some(e) = s.endings.get(&at) {
+            if !e.numbers.contains(&pass) && e.end > at {
+                skipping = true;
+                at = e.end;
+                continue;
+            }
+        }
+        // Past the last ending the music goes on as if nothing had been repeated.
+        if skipping && !s.endings.contains_key(&at) {
+            (open, pass) = (at, 1);
+        }
+        skipping = false;
+        let Some(&next) = stops.iter().find(|t| **t > at) else {
+            break;
+        };
+        v.push((at, next));
+        let closes = s.endings.values().any(|e| e.end == next);
+        at = next;
+        if s.ends_repeat(next) {
+            if pass < times(next) {
+                pass += 1;
+                at = open;
+            } else {
+                (open, pass) = (next, 1);
+            }
+        } else if closes {
+            (open, pass) = (next, 1);
+        }
     }
     v
 }
@@ -171,12 +211,29 @@ pub fn export(s: &Score) -> Vec<u8> {
         };
         for (i, (a, b)) in order.iter().enumerate() {
             let off = starts[i] - a;
+            for (&t, ms) in p.marks.range(..*b) {
+                for m in ms {
+                    if let Mark::Pedal { end } = m {
+                        let (x, y) = (t.max(*a), (*end).min(*b));
+                        if x < y {
+                            ev.push((x + off, 2, vec![0xb0 | ch, 64, 127]));
+                            ev.push((y + off, 1, vec![0xb0 | ch, 64, 0]));
+                        }
+                    }
+                }
+            }
             for v in p.voices.values() {
                 let mut held: Vec<Pitch> = vec![];
                 for (&t, e) in v.events.range(*a..*b) {
+                    if e.cue {
+                        held.clear();
+                        continue;
+                    }
                     let has = |x| e.arts.contains(&x);
                     let full = e.dur.min(b - t);
-                    let len = if has(Art::Staccato) {
+                    let len = if has(Art::Staccatissimo) {
+                        full / 4
+                    } else if has(Art::Staccato) {
                         full / 2
                     } else if has(Art::Tenuto) {
                         full
@@ -192,11 +249,43 @@ pub fn export(s: &Score) -> Vec<u8> {
                             0
                         })
                     .clamp(1, 127) as u8;
+                    // Grace notes are quick and borrow their time from the note they lead to.
+                    let each = (Q / 8).min(len / (2 * e.grace.len().max(1) as T));
+                    let lead = each * e.grace.len() as T;
+                    for (n, g) in e.grace.iter().enumerate().filter(|_| each > 0) {
+                        let x = t + off + each * n as T;
+                        for p in &g.notes {
+                            let k = p.midi().clamp(0, 127) as u8;
+                            ev.push((x, 3, vec![0x90 | ch, k, vel]));
+                            ev.push((x + each, 2, vec![0x80 | ch, k, 0]));
+                        }
+                    }
+                    let roll = if has(Art::Arpeggio) {
+                        (Q / 12).min((len - lead) / (2 * e.notes.len() as T))
+                    } else {
+                        0
+                    };
+                    let again = if e.tremolo > 0 {
+                        let mut step = Q;
+                        while step > e.dur && step > Q / 8 {
+                            step /= 2;
+                        }
+                        (step >> e.tremolo).max(Q / 16)
+                    } else {
+                        T::MAX
+                    };
                     let mut now = vec![];
-                    for nt in &e.notes {
+                    for (n, nt) in e.notes.iter().enumerate() {
                         let k = nt.pitch.midi().clamp(0, 127) as u8;
+                        let from = lead + roll * n as T;
                         if !held.contains(&nt.pitch) {
-                            ev.push((t + off, 3, vec![0x90 | ch, k, vel]));
+                            ev.push((t + off + from, 3, vec![0x90 | ch, k, vel]));
+                        }
+                        let mut x = from.saturating_add(again);
+                        while x < len {
+                            ev.push((t + off + x, 2, vec![0x80 | ch, k, 0]));
+                            ev.push((t + off + x, 3, vec![0x90 | ch, k, vel]));
+                            x += again;
                         }
                         // Only hold on if the next event really has this pitch.
                         let next = nt.tie

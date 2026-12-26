@@ -22,8 +22,12 @@ pub struct Item {
 
 /// How strong a position in the bar is; 0 is the barline.
 fn level(m: &Meter, bar: T, pos: T) -> i32 {
-    if pos <= 0 || pos >= bar {
+    if pos <= 0 {
         return 0;
+    }
+    if pos >= bar {
+        // A bar longer than its meter carries on counting from one.
+        return level(m, bar, pos % bar).max(1);
     }
     let beats = m.beats();
     let total: T = beats.iter().sum();
@@ -92,51 +96,58 @@ pub fn single(d: T) -> Option<(u16, u8)> {
     None
 }
 fn split(
-    pos: T,
-    dur: T,
+    mut pos: T,
+    mut dur: T,
     rest: bool,
     dot_rest: bool,
     lv: &dyn Fn(T) -> i32,
     out: &mut Vec<(T, T, u16, u8)>,
 ) {
-    if dur <= 0 {
-        return;
-    }
-    // Strongest boundary strictly inside, on a 128th grid.
     let g = WHOLE / 128;
-    let mut best: Option<(i32, T)> = None;
-    let mut p = (pos.div_euclid(g) + 1) * g;
-    while p < pos + dur {
-        let l = lv(p);
-        if best.is_none_or(|b| l < b.0) {
-            best = Some((l, p));
+    // Each turn writes everything before the strongest boundary, then goes on with what is left.
+    while dur > 0 {
+        // Strongest boundary strictly inside, on a 128th grid.
+        let mut best: Option<(i32, T)> = None;
+        let mut p = (pos.div_euclid(g) + 1) * g;
+        while p < pos + dur {
+            let l = lv(p);
+            if best.is_none_or(|b| l < b.0) {
+                best = Some((l, p));
+            }
+            p += g;
         }
-        p += g;
-    }
-    let ends = lv(pos).min(lv(pos + dur));
-    if let Some((base, dots)) = single(dur) {
-        let inside = best.map_or(99, |b| b.0);
-        let ok = if rest {
-            inside >= ends
-                && (dots == 0 || (dots == 1 && dot_rest))
-                && (inside > lv(pos) || lv(pos) == 0)
-        } else {
-            inside >= ends || (dots == 0 && inside == ends - 1)
-        };
-        if ok {
-            out.push((pos, dur, base, dots));
-            return;
+        let ends = lv(pos).min(lv(pos + dur));
+        if let Some((base, dots)) = single(dur) {
+            let inside = best.map_or(99, |b| b.0);
+            let ok = if rest {
+                inside >= ends
+                    && (dots == 0 || (dots == 1 && dot_rest))
+                    && (inside > lv(pos) || lv(pos) == 0)
+            } else {
+                inside >= ends || (dots == 0 && inside == ends - 1)
+            };
+            if ok {
+                out.push((pos, dur, base, dots));
+                return;
+            }
         }
-    }
-    match best {
-        Some((_, at)) => {
-            split(pos, at - pos, rest, dot_rest, lv, out);
-            split(at, pos + dur - at, rest, dot_rest, lv, out);
-        }
-        None => {
+        let Some((strength, mut at)) = best else {
             // Shorter than the grid: the closest smaller value.
             out.push((pos, dur, 128, 0));
+            return;
+        };
+        if strength >= 12 {
+            // No beat to break at: write the longest plain value that fits, then the remainder.
+            let mut len = WHOLE;
+            while len >= dur && len > g {
+                len /= 2;
+            }
+            at = pos + len.min(dur);
+            out.push((pos, at - pos, (WHOLE / len) as u16, 0));
+        } else {
+            split(pos, at - pos, rest, dot_rest, lv, out);
         }
+        (pos, dur) = (at, pos + dur - at);
     }
 }
 
@@ -146,9 +157,8 @@ pub fn voice(bars: &[Bar], v: &Voice, fill: bool) -> Vec<Vec<Item>> {
     for b in bars {
         let mut items: Vec<Item> = vec![];
         let blen = b.end - b.start;
-        // A pickup is the tail of a full bar, so beats count from the right.
         let full = b.meter.bar();
-        let shift = if b.pickup { full - blen } else { 0 };
+        let shift = b.shift;
         // Pieces: (start, end, event)
         let mut segs: Vec<(T, T, Option<T>)> = vec![];
         let mut at = b.start;
@@ -223,9 +233,19 @@ pub fn voice(bars: &[Bar], v: &Voice, fill: bool) -> Vec<Vec<Item>> {
                 }
                 let mut parts = vec![];
                 if let Some((ts, tp)) = tup {
-                    let up = |x: T| x * tp.actual as T / tp.normal as T;
+                    // Exchange files round tuplet lengths, so settle on the nearest written value.
+                    let grid = WHOLE / 128;
+                    let up = |x: T| {
+                        let y = x * tp.actual as T / tp.normal as T;
+                        let near = (y + grid / 2).div_euclid(grid) * grid;
+                        if (y - near).abs() <= grid / 4 {
+                            near
+                        } else {
+                            y
+                        }
+                    };
                     let total = up(tp.dur);
-                    let unit = total / tp.actual as T;
+                    let unit = (total / tp.actual as T).max(1);
                     split(
                         up(s0 - ts),
                         up(e0 - ts) - up(s0 - ts),
@@ -234,10 +254,22 @@ pub fn voice(bars: &[Bar], v: &Voice, fill: bool) -> Vec<Vec<Item>> {
                         &|p| level_tuplet(unit, p, total),
                         &mut parts,
                     );
-                    for p in &mut parts {
-                        p.0 = ts + p.0 * tp.normal as T / tp.actual as T;
-                        p.1 = p.1 * tp.normal as T / tp.actual as T;
+                    if parts.is_empty() {
+                        parts.push((0, 0, 128, 0));
                     }
+                    // Back to real time by edges, so rounding never opens a gap between pieces.
+                    let mut from = s0;
+                    let n = parts.len();
+                    for i in 0..n {
+                        let to = if i + 1 == n {
+                            e0
+                        } else {
+                            (ts + parts[i + 1].0 * tp.normal as T / tp.actual as T).clamp(from, e0)
+                        };
+                        (parts[i].0, parts[i].1) = (from, to - from);
+                        from = to;
+                    }
+                    parts.retain(|p| p.1 > 0);
                 } else {
                     split(
                         s0 - b.start + shift,
@@ -276,7 +308,9 @@ fn beam(b: &Bar, shift: T, items: &mut [Item]) {
     let beats = b.meter.beats();
     let group = |t: T, eighths: bool| -> usize {
         let p = t - b.start + shift;
-        let (mut s, mut i) = (0, 0);
+        let full = b.meter.bar();
+        let (mut s, mut i) = (p.div_euclid(full) * full, 0);
+        let round = p.div_euclid(full) as usize * 16;
         for &x in &beats {
             if p < s + x {
                 break;
@@ -287,14 +321,14 @@ fn beam(b: &Bar, shift: T, items: &mut [Item]) {
         // Plain eighths in 4/4 (and 3/4) beam across beats; anything quicker stays inside one.
         if eighths && b.meter.den == 4 {
             if b.meter.num == 4 {
-                i / 2
+                round + i / 2
             } else if b.meter.num == 3 {
-                0
+                round
             } else {
-                i
+                round + i
             }
         } else {
-            i
+            round + i
         }
     };
     let quick: Vec<usize> = items
