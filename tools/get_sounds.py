@@ -1,17 +1,20 @@
-"""Fetches FluidR3 GM from Debian and makes assets/sounds.sf2, the instruments Descant plays.
+"""Makes assets/sounds.sf2, the instruments Descant plays.
 
     python3 tools/get_sounds.py
 
-A download of 120 MB, needed once. Give a path to use a package you already have.
+The orchestra comes from recordings by Versilian Studios (tools/orchestra.txt); pianos, organs, voices, guitars and
+a few others from FluidR3 GM, taken from Debian. Downloads 1.5 GB, once. Give a path to use a FluidR3 package you
+already have.
 """
 import hashlib
 import io
 import pathlib
+import subprocess
 import sys
 import tarfile
-import tempfile
 import urllib.request
 
+import get_orchestra
 import sounds
 
 NAME = "fluid-soundfont-gm_3.1-5.2_all.deb"
@@ -20,8 +23,10 @@ FROM = [
     f"https://snapshot.debian.org/archive/debian/20260601T000000Z/pool/main/f/fluid-soundfont/{NAME}",
 ]
 PACKAGE = "0042d8d58b2b44851fe77bcfaee98bf2e714e234328696d631718bb442d681fb"
-RESULT = "f7c6c129cb58d9bd216ce232629ef3e6c09b3e87c27daeb371b3b67a62bb4050"
-OUT = pathlib.Path(__file__).resolve().parent.parent / "assets" / "sounds.sf2"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+OUT = ROOT / "assets" / "sounds.sf2"
+# Written beside the result: what it was made from, so that it is made again only when that changes.
+FROM_WHAT = ROOT / "assets" / "sounds.from"
 
 
 def digest(b):
@@ -55,17 +60,26 @@ def member(deb, start):
     sys.exit("This is not the expected package.")
 
 
-if OUT.exists() and digest(OUT.read_bytes()) == RESULT:
+made_from = digest(b"".join((ROOT / "tools" / n).read_bytes() for n in ("sounds.py", "orchestra.txt", "orchestra.rs")))
+if OUT.exists() and FROM_WHAT.exists() and FROM_WHAT.read_text() == made_from:
     sys.exit(0)
+if not get_orchestra.main():
+    sys.exit("The recordings could not be fetched.")
+general = get_orchestra.OUT / "general.sf2"
 deb = package()
 if digest(deb) != PACKAGE:
     sys.exit("This is not the expected package.")
 with tarfile.open(fileobj=io.BytesIO(member(deb, "data.tar"))) as t:
-    big = t.extractfile("./usr/share/sounds/sf2/FluidR3_GM.sf2").read()
-with tempfile.TemporaryDirectory() as d:
-    src = pathlib.Path(d) / "all.sf2"
-    src.write_bytes(big)
-    sounds.main(str(src), str(OUT))
-if digest(OUT.read_bytes()) != RESULT:
-    OUT.unlink()
-    sys.exit("The result is not what it should be.")
+    whole = general.with_suffix(".all")
+    whole.write_bytes(t.extractfile("./usr/share/sounds/sf2/FluidR3_GM.sf2").read())
+sounds.main(str(whole), str(general))
+whole.unlink()
+part = OUT.with_suffix(".part")
+subprocess.run(
+    ["cargo", "run", "--release", "--locked", "-p", "descant-studio", "--no-default-features", "--example", "orchestra", "--"]
+    + [str(get_orchestra.OUT), str(general), str(part)],
+    cwd=ROOT,
+    check=True,
+)
+part.replace(OUT)
+FROM_WHAT.write_text(made_from)

@@ -490,6 +490,8 @@ fn grace_notes_move_with_the_music_and_undo() {
     let mut s = e.score().clone();
     let v = s.parts[0].voices.get_mut(&(0, 0)).unwrap();
     v.events.get_mut(&Q).unwrap().grace.push(Grace {
+        slur_end: false,
+        slur_on: false,
         notes: vec![Pitch::new(4, 0, 5)],
         value: 8,
         slash: true,

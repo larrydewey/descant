@@ -161,6 +161,54 @@ class AppTest {
         onNodeWithText("Untitled").assertExists()
     }
 
+    @Test fun songs_go_to_another_device() = app { desk ->
+        runBlocking { desk.slow("", "sample", "name" to "hymn"); desk.saveNow() }
+        onNodeWithText("Send or receive songs").performClick()
+        step(this)
+        assertEquals(Desk.Dialog.Near, desk.dialog)
+        shot("near")
+        // The other device is a second program, built from studio/examples/other.rs.
+        val other = System.getenv("DESCANT_OTHER") ?: return@app desk.farAgain()
+        val there = Files.createTempDirectory("descant-other").toFile()
+        val address = desk.state.nearby!!.address!!
+        val to = if (':' in address) address else "$address:47474"
+        val run = ProcessBuilder(other, there.path, to, "25").redirectErrorStream(true).redirectOutput(File(there, "log.txt")).start()
+        fun wait(what: String, f: () -> Boolean) { repeat(100) { if (!f()) step(this, 4) }; assertTrue(f(), what + ": " + desk.state.nearby) }
+        wait("connected") { desk.state.nearby?.link != null }
+        shot("near-number")
+        onNodeWithText("Yes, the same").performClick()
+        wait("agreed") { desk.state.nearby?.link?.ready == true }
+        step(this)
+        onNodeWithText("Choose all").performClick()
+        step(this)
+        shot("near-choose")
+        onNodeWithText("Send 1").performClick()
+        wait("sent") { desk.state.nearby?.link?.sent == 1 }
+        assertEquals(1, there.listFiles { f -> f.extension == "descant" }!!.size)
+        shot("near-sent")
+        run.destroy()
+        wait("left") { desk.state.nearby?.link == null }
+        desk.farAgain()
+        assertNull(desk.state.nearby)
+        there.deleteRecursively()
+    }
+    @Test fun drums_have_pads() {
+        for (phone in listOf(false, true)) app(if (phone) 411 else 1200, 860, phone) { desk ->
+            runBlocking { desk.slow("", "new", "title" to "", "instruments" to listOf("Drum Set"), "bars" to 4).also { desk.opened(it) } }
+            step(this)
+            onNodeWithText("Hi-hat").performClick()
+            step(this)
+            onNodeWithText("At the same time").performClick()
+            step(this)
+            onNodeWithText("Bass drum").performClick()
+            step(this)
+            assertEquals(setOf(36, 42), desk.state.note!!.drums.toSet())
+            search("cresc").first().go(desk)
+            desk.run("jump", "text" to "D.C. al Fine")
+            assertNull(desk.state.error)
+            shot(if (phone) "drums-phone" else "drums")
+        }
+    }
     @Test fun works_on_a_phone() = app(411, 860, phone = true) { desk ->
         shot("phone-home")
         onAllNodesWithText("A tune")[0].performClick()

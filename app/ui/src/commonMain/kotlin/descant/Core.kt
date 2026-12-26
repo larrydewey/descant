@@ -1,5 +1,6 @@
 package descant
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
@@ -22,6 +23,10 @@ interface Platform {
     /** Small choices kept between runs. */
     fun recall(name: String): String? = null
     fun keep(name: String, value: String) {}
+    /** What other devices call this one. */
+    val device: String get() = "Descant"
+    /** Called around the time other devices can find this one. */
+    fun findable(on: Boolean) {}
     suspend fun pickSong(): String?
     /** Somewhere to write a file of this name, or null when the person changed their mind. */
     suspend fun pickTarget(name: String): String?
@@ -38,13 +43,23 @@ interface Platform {
 @Serializable data class Lyric(val verse: Int, val text: String, val hyphen: Boolean)
 @Serializable data class NoteInfo(
     val t: Long, val dur: Long, val names: List<String>, val arts: List<String>, val tie: Boolean,
-    val tremolo: Int, val grace: Boolean, val slur: Boolean, val lyrics: List<Lyric> = emptyList(),
+    val tremolo: Int, val pair: Int = 0, val drums: List<Int> = emptyList(), val grace: Boolean, val slur: Boolean, val lyrics: List<Lyric> = emptyList(),
 )
 @Serializable data class MarkInfo(val kind: String, val text: String)
 @Serializable data class VoiceInfo(val lane: List<Int>, val name: String)
 @Serializable data class PartInfo(val id: Int, val name: String, val short: String, val staves: Int, val voices: List<VoiceInfo>)
 @Serializable data class TakeInfo(val id: Int, val from: Long, val to: Long, val names: List<String>, val active: Int, val parts: List<Int>)
 @Serializable data class PlayerInfo(val part: Int, val name: String, val x: Int, val y: Int)
+
+@Serializable data class Device(val name: String, val address: String)
+@Serializable data class Link(
+    val name: String, val number: String, val agreed: Boolean, val ready: Boolean, val asked: Int, val sent: Int,
+    val got: List<String>, val same: Int, val trouble: List<String>,
+)
+@Serializable data class Nearby(
+    val name: String, val address: String? = null, val calling: Boolean = false, val error: String? = null,
+    val seen: List<Device> = emptyList(), val link: Link? = null,
+)
 
 @Serializable data class State(
     val rev: Long = 0, val title: String = "", val composer: String = "", val path: String? = null, val dirty: Boolean = false,
@@ -60,6 +75,9 @@ interface Platform {
     val speed: Int = 100, val metronome: Boolean = false, val sound: Boolean = false,
     val keyboards: List<String> = emptyList(), val listen: Boolean = true,
     val recording: Boolean = false, val humming: Boolean = false, val copied: Boolean = false,
+    /** The staff with the caret is a drum set. */
+    val drums: Boolean = false,
+    @SerialName("near_by") val nearby: Nearby? = null,
     val error: String? = null, val answer: JsonElement? = null,
 )
 

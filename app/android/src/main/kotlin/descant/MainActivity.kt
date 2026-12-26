@@ -49,14 +49,19 @@ class Handset(private val app: Application) : Platform {
 
     /** The sounds are read from a real file, so they are unpacked the first time. */
     override val sounds: String? by lazy {
-        val to = File(app.filesDir, "sounds-1.sf2")
+        val to = File(app.filesDir, "sounds-2.sf2")
         if (!to.exists()) runCatching {
+            app.filesDir.listFiles { f -> f.name.startsWith("sounds") }?.forEach { it.delete() }
             val half = File(app.filesDir, "sounds.part")
             app.assets.open("sounds.sf2").use { a -> half.outputStream().use { a.copyTo(it, 1 shl 20) } }
             half.renameTo(to)
         }
         to.path.takeIf { to.exists() }
     }
+    override val device: String get() = android.provider.Settings.Global.getString(app.contentResolver, "device_name")?.ifBlank { null } ?: android.os.Build.MODEL
+    /** Without this, Android keeps to itself what is sent to everyone on the network. */
+    private val hearing by lazy { app.getSystemService(android.net.wifi.WifiManager::class.java).createMulticastLock("descant").apply { setReferenceCounted(false) } }
+    override fun findable(on: Boolean) { if (on) hearing.acquire() else hearing.release() }
     var picked: CompletableDeferred<Uri?>? = null
     var allowed: CompletableDeferred<Boolean>? = null
 

@@ -12,7 +12,30 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Made once and shared: 1,472 recordings are fetched, tuned and packed.
+  sounds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - id: made
+        uses: actions/cache@v6
+        with:
+          path: assets/sounds.sf2
+          key: sounds-${{ hashFiles('tools/sounds.py', 'tools/get_sounds.py', 'tools/get_orchestra.py', 'tools/orchestra.rs', 'tools/orchestra.txt') }}
+      - if: steps.made.outputs.cache-hit != 'true'
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          python3 tools/get_sounds.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sounds
+          path: assets/sounds.sf2
+          retention-days: 1
+          if-no-files-found: error
+
   desktop:
+    needs: sounds
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -39,15 +62,11 @@ jobs:
       - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: 21 }
       - uses: gradle/actions/setup-gradle@v6
-      - uses: actions/cache@v6
-        with:
-          path: assets/sounds.sf2
-          key: sounds-${{ hashFiles('tools/sounds.py', 'tools/get_sounds.py') }}
-          enableCrossOsArchive: true
-      - name: Sounds and licenses
+      - uses: actions/download-artifact@v8
+        with: { name: sounds, path: assets }
+      - name: Licenses
         run: |
           py=$(command -v python3 || command -v python)
-          "$py" tools/get_sounds.py
           PYTHONUTF8=1 "$py" .github/third_party.py --app > target/THIRD-PARTY.txt
       - name: Package
         run: ./gradlew :desktop:packageDistributionForCurrentOS

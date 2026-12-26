@@ -48,6 +48,11 @@ class Computer : Platform {
     }
     override fun keep(name: String, value: String) = kept.put(name, value)
     override val scale: Float = if (linux) linuxScale() else 1f
+    override val device: String by lazy {
+        val name = System.getenv("COMPUTERNAME") ?: runCatching { File("/etc/hostname").readText().trim() }.getOrNull()?.ifBlank { null }
+            ?: runCatching { java.net.InetAddress.getLocalHost().hostName.substringBefore('.') }.getOrNull()
+        name ?: "Computer"
+    }
     override val sounds = beside("sounds.sf2")?.path
 
     private suspend fun ask(mode: Int, title: String, name: String? = null): String? = withContext(Dispatchers.Main) {
@@ -56,7 +61,7 @@ class Computer : Platform {
         d.isVisible = true
         d.file?.let { File(d.directory, it).path }
     }
-    override suspend fun pickSong() = ask(FileDialog.LOAD, "Open a song (Descant or MusicXML)")
+    override suspend fun pickSong() = ask(FileDialog.LOAD, "Open a song: Descant, MuseScore, MusicXML or MIDI")
     override suspend fun pickTarget(name: String): String? {
         val path = ask(FileDialog.SAVE, "Save", name) ?: return null
         val ext = "." + name.substringAfterLast('.')

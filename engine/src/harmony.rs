@@ -77,7 +77,8 @@ pub fn kind(q: &str) -> (&'static str, &'static [i32]) {
 }
 /// One chord per bar that fits the melody best, in the key. Suggestions only; nothing is changed.
 pub fn suggest(score: &Score, part: u32, lane: Lane) -> Vec<(T, String)> {
-    let Some(v) = score.part(part).and_then(|p| p.voices.get(&lane)) else {
+    let tune = score.part(part).filter(|p| !p.unpitched());
+    let Some(v) = tune.and_then(|p| p.voices.get(&lane)) else {
         return vec![];
     };
     let mut out = vec![];

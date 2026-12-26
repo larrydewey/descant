@@ -18,6 +18,8 @@ pub struct Item {
     /// Beam group number inside the bar.
     pub beam: Option<u16>,
     pub full_bar: bool,
+    /// In a tremolo between two notes: whether this is the first, and the strokes. Both are written twice as long.
+    pub pair: Option<(bool, u8)>,
 }
 
 /// How strong a position in the bar is; 0 is the barline.
@@ -196,6 +198,7 @@ pub fn voice(bars: &[Bar], v: &Voice, fill: bool) -> Vec<Vec<Item>> {
                     cont: false,
                     beam: None,
                     full_bar: true,
+                    pair: None,
                 });
             }
             out.push(items);
@@ -208,7 +211,29 @@ pub fn voice(bars: &[Bar], v: &Voice, fill: bool) -> Vec<Vec<Item>> {
             .take_while(|(a, t)| **a + t.dur > b.start)
             .map(|(a, t)| (*a, *t))
             .collect();
+        let (num, den) = b.stretch;
         for (s, e, ev) in segs {
+            let two = ev.and_then(|x| v.pair(x)).and_then(|(a, n)| {
+                let d = v.events[&a].dur;
+                let (base, dots) = single(2 * d * num / den)?;
+                (a >= b.start && a + 2 * d <= b.end).then_some((a == s, n, base, dots))
+            });
+            if let Some((first, n, base, dots)) = two {
+                items.push(Item {
+                    t: s,
+                    dur: e - s,
+                    base,
+                    dots,
+                    tuplet: None,
+                    event: ev,
+                    first: true,
+                    cont: false,
+                    beam: None,
+                    full_bar: false,
+                    pair: Some((first, n)),
+                });
+                continue;
+            }
             // Cut at tuplet edges.
             let mut cuts = vec![s, e];
             for (ts, tp) in &tups {
@@ -236,7 +261,7 @@ pub fn voice(bars: &[Bar], v: &Voice, fill: bool) -> Vec<Vec<Item>> {
                     // Exchange files round tuplet lengths, so settle on the nearest written value.
                     let grid = WHOLE / 128;
                     let up = |x: T| {
-                        let y = x * tp.actual as T / tp.normal as T;
+                        let y = x * num / den * tp.actual as T / tp.normal as T;
                         let near = (y + grid / 2).div_euclid(grid) * grid;
                         if (y - near).abs() <= grid / 4 {
                             near
@@ -264,7 +289,8 @@ pub fn voice(bars: &[Bar], v: &Voice, fill: bool) -> Vec<Vec<Item>> {
                         let to = if i + 1 == n {
                             e0
                         } else {
-                            (ts + parts[i + 1].0 * tp.normal as T / tp.actual as T).clamp(from, e0)
+                            (ts + parts[i + 1].0 * tp.normal as T / tp.actual as T * den / num)
+                                .clamp(from, e0)
                         };
                         (parts[i].0, parts[i].1) = (from, to - from);
                         from = to;
@@ -272,15 +298,16 @@ pub fn voice(bars: &[Bar], v: &Voice, fill: bool) -> Vec<Vec<Item>> {
                     parts.retain(|p| p.1 > 0);
                 } else {
                     split(
-                        s0 - b.start + shift,
-                        e0 - s0,
+                        (s0 - b.start) * num / den + shift,
+                        (e0 - s0) * num / den,
                         ev.is_none(),
                         b.meter.compound(),
                         &|p| level(&b.meter, full, p),
                         &mut parts,
                     );
                     for p in &mut parts {
-                        p.0 += b.start - shift;
+                        p.0 = b.start + (p.0 - shift) * den / num;
+                        p.1 = p.1 * den / num;
                     }
                 }
                 for (t, dur, base, dots) in parts {
@@ -295,6 +322,7 @@ pub fn voice(bars: &[Bar], v: &Voice, fill: bool) -> Vec<Vec<Item>> {
                         cont: ev.is_some_and(|x| t + dur < x + v.events[&x].dur),
                         beam: None,
                         full_bar: false,
+                        pair: None,
                     });
                 }
             }
@@ -307,7 +335,7 @@ pub fn voice(bars: &[Bar], v: &Voice, fill: bool) -> Vec<Vec<Item>> {
 fn beam(b: &Bar, shift: T, items: &mut [Item]) {
     let beats = b.meter.beats();
     let group = |t: T, eighths: bool| -> usize {
-        let p = t - b.start + shift;
+        let p = (t - b.start) * b.stretch.0 / b.stretch.1 + shift;
         let full = b.meter.bar();
         let (mut s, mut i) = (p.div_euclid(full) * full, 0);
         let round = p.div_euclid(full) as usize * 16;
@@ -338,7 +366,7 @@ fn beam(b: &Bar, shift: T, items: &mut [Item]) {
         .collect();
     let (mut n, mut i) = (0u16, 0);
     while i < items.len() {
-        if items[i].event.is_none() || items[i].base < 8 {
+        if items[i].event.is_none() || items[i].base < 8 || items[i].pair.is_some() {
             i += 1;
             continue;
         }
@@ -349,6 +377,7 @@ fn beam(b: &Bar, shift: T, items: &mut [Item]) {
         while j < items.len()
             && items[j].event.is_some()
             && items[j].base >= 8
+            && items[j].pair.is_none()
             && items[j].t == items[j - 1].t + items[j - 1].dur
             && g(&items[j]) == g0
         {

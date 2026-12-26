@@ -116,20 +116,41 @@ pub fn export(s: &Score) -> String {
                 c + 1
             }
         };
+        if p.unpitched() {
+            let _ = write!(o, "<score-part id=\"P{0}\"><part-name>{1}</part-name><part-abbreviation>{2}</part-abbreviation>", i + 1, esc(&p.name), esc(&p.short));
+            let used = drums_used(p);
+            for d in &used {
+                let _ = write!(o, "<score-instrument id=\"P{0}-I{d}\"><instrument-name>{1}</instrument-name></score-instrument>", i + 1, crate::instruments::drum_name(*d));
+            }
+            for d in &used {
+                let _ = write!(o, "<midi-instrument id=\"P{0}-I{d}\"><midi-channel>10</midi-channel><midi-unpitched>{1}</midi-unpitched></midi-instrument>", i + 1, d + 1);
+            }
+            o.push_str("</score-part>\n");
+            continue;
+        }
         let _ = writeln!(o, "<score-part id=\"P{0}\"><part-name>{1}</part-name>{2}<score-instrument id=\"P{0}-I1\"><instrument-name>{1}</instrument-name></score-instrument><midi-instrument id=\"P{0}-I1\"><midi-channel>{3}</midi-channel><midi-program>{4}</midi-program></midi-instrument></score-part>", i + 1, esc(&p.name), if p.short.is_empty() { String::new() } else { format!("<part-abbreviation>{}</part-abbreviation>", esc(&p.short)) }, ch, p.program + 1);
     }
     o.push_str("</part-list>\n");
     for (i, p) in s.parts.iter().enumerate() {
         let _ = writeln!(o, "<part id=\"P{}\">", i + 1);
-        part(&mut o, s, p, i == 0, &bars);
+        part(&mut o, s, p, i, &p.bars(&bars));
         o.push_str("</part>\n");
     }
     o.push_str("</score-partwise>\n");
     o
 }
+fn drums_used(p: &Part) -> std::collections::BTreeSet<u8> {
+    p.voices
+        .values()
+        .flat_map(|v| v.events.values())
+        .flat_map(|e| &e.notes)
+        .map(|n| p.drum(n))
+        .collect()
+}
 /// A lane, its voice if it has one, and the written items of each bar.
 type Notated<'a> = (Lane, Option<&'a Voice>, Vec<Vec<Item>>);
-fn part(o: &mut String, s: &Score, p: &Part, first_part: bool, bars: &[Bar]) {
+fn part(o: &mut String, s: &Score, p: &Part, no: usize, bars: &[Bar]) {
+    let first_part = no == 0;
     let written = p.transpose.inverse();
     let lanes: Vec<(Lane, &Voice)> = p.voices.iter().map(|(l, v)| (*l, v)).collect();
     let mut notated: Vec<Notated> = lanes
@@ -248,6 +269,7 @@ fn part(o: &mut String, s: &Score, p: &Part, first_part: bool, bars: &[Bar]) {
         // Directions sit at their own positions, before the notes.
         let mut at = b.start;
         let mut go = |o: &mut String, t: T| {
+            let t = b.written(t);
             if t > at {
                 let _ = write!(o, "<forward><duration>{}</duration></forward>", t - at);
             } else if t < at {
@@ -287,6 +309,11 @@ fn part(o: &mut String, s: &Score, p: &Part, first_part: bool, bars: &[Bar]) {
             }
         }
         if first_part {
+            let here = s.signs.get(&b.start).into_iter().flatten();
+            for x in here.filter(|x| x.at_start()) {
+                let k = if *x == Sign::Segno { "segno" } else { "coda" };
+                let _ = write!(o, "<direction placement=\"above\"><direction-type><{k}/></direction-type><sound {k}=\"{k}\"/></direction>");
+            }
             for (&t, r) in s.rehearsal.range(b.start..b.end) {
                 go(o, t);
                 let _ = write!(o, "<direction placement=\"above\"><direction-type><rehearsal>{}</rehearsal></direction-type></direction>", esc(r));
@@ -344,7 +371,21 @@ fn part(o: &mut String, s: &Score, p: &Part, first_part: bool, bars: &[Bar]) {
                     Mark::Text(x) if here => {
                         marks.push((t, 1, format!("<words>{}</words>", esc(x)), 1))
                     }
-                    Mark::Hairpin { grow, end } => {
+                    Mark::Hairpin {
+                        grow,
+                        end,
+                        words: true,
+                    } => {
+                        if here {
+                            let w = if *grow { "cresc." } else { "dim." };
+                            marks.push((t, 2, format!("<words>{w}</words></direction-type><direction-type><dashes type=\"start\" number=\"{no}\"/>"), 1));
+                        }
+                        if *end > b.start && *end <= b.end {
+                            let x = format!("<dashes type=\"stop\" number=\"{no}\"/>");
+                            marks.push((*end, 0, x, 1));
+                        }
+                    }
+                    Mark::Hairpin { grow, end, .. } => {
                         if here {
                             marks.push((
                                 t,
@@ -397,11 +438,23 @@ fn part(o: &mut String, s: &Score, p: &Part, first_part: bool, bars: &[Bar]) {
             let its = &items[bi];
             for (ii, it) in its.iter().enumerate() {
                 go(o, it.t);
-                note(o, p, *lane, *v, its, ii, written, &last_acc[bi], li);
+                note(o, p, no, b, *lane, *v, its, ii, written, &last_acc[bi], li);
                 at_set(&mut go, it);
             }
         }
         go(o, b.end);
+        if first_part {
+            let here = s.signs.get(&b.end).into_iter().flatten();
+            for x in here.filter(|x| !x.at_start()) {
+                let k = match x {
+                    Sign::ToCoda => "tocoda=\"coda\"",
+                    Sign::Fine => "fine=\"yes\"",
+                    Sign::DaCapo(_) => "dacapo=\"yes\"",
+                    _ => "dalsegno=\"segno\"",
+                };
+                let _ = write!(o, "<direction placement=\"above\"><direction-type><words>{}</words></direction-type><sound {k}/></direction>", x.words());
+            }
+        }
         let right = match s.barlines.get(&b.end) {
             Some(Barline::RepeatEnd | Barline::RepeatBoth) => {
                 Some(("light-heavy", "<repeat direction=\"backward\"/>"))
@@ -456,6 +509,9 @@ fn at_set(go: &mut impl FnMut(&mut String, T), it: &Item) {
     go(&mut sink, it.t + it.dur);
 }
 pub fn written_key(k: i8, p: &Part) -> i8 {
+    if p.unpitched() {
+        return 0;
+    }
     let mut f = k as i32 - p.transpose.fifths();
     while f > 7 {
         f -= 12
@@ -496,6 +552,8 @@ pub fn pitches(v: &Voice, ev: T, it: &Item, written: Interval) -> Vec<(Pitch, bo
 fn note(
     o: &mut String,
     p: &Part,
+    no: usize,
+    b: &Bar,
     lane: Lane,
     v: Option<&Voice>,
     its: &[Item],
@@ -505,6 +563,7 @@ fn note(
     li: usize,
 ) {
     let it = &its[ii];
+    let dur = b.written(it.t + it.dur) - b.written(it.t);
     let voice = li + 1;
     let ty = if it.base == 0 {
         "breve"
@@ -516,7 +575,11 @@ fn note(
             let _ = write!(o, "<type>{ty}</type>{}", "<dot/>".repeat(it.dots as usize));
         }
     };
-    let tm = it.tuplet.map_or(String::new(), |(_, t)| format!("<time-modification><actual-notes>{}</actual-notes><normal-notes>{}</normal-notes></time-modification>", t.actual, t.normal));
+    let ratio = it
+        .tuplet
+        .map(|(_, t)| (t.actual, t.normal))
+        .or(it.pair.map(|_| (2, 1)));
+    let tm = ratio.map_or(String::new(), |t| format!("<time-modification><actual-notes>{}</actual-notes><normal-notes>{}</normal-notes></time-modification>", t.0, t.1));
     let staff = if p.clefs.len() > 1 {
         format!("<staff>{}</staff>", lane.0 + 1)
     } else {
@@ -536,7 +599,7 @@ fn note(
             o,
             "<note><rest{}/><duration>{}</duration><voice>{voice}</voice>",
             if it.full_bar { " measure=\"yes\"" } else { "" },
-            it.dur
+            dur
         );
         tail(o);
         let _ = write!(
@@ -552,7 +615,11 @@ fn note(
     };
     let v = v.unwrap();
     let e = &v.events[&ev];
+    let drums = p.unpitched();
     let pitch_tag = |pt: Pitch| {
+        if drums {
+            return format!("<unpitched><display-step>{}</display-step><display-octave>{}</display-octave></unpitched>", STEPS[pt.step as usize], pt.oct);
+        }
         format!(
             "<pitch><step>{}</step>{}<octave>{}</octave></pitch>",
             STEPS[pt.step as usize],
@@ -569,7 +636,27 @@ fn note(
             format!("<accidental>{}</accidental>", accidental_xml(*a))
         })
     };
-    let slurred = e.grace.iter().position(|g| g.slur);
+    // Slurs that begin on a grace note are number 6 until the main note, and 1 when they carry on.
+    let mut open = false;
+    let mut grace_slurs = vec![];
+    for g in &e.grace {
+        let mut x = String::new();
+        if g.slur_end {
+            x += &format!(
+                "<slur number=\"{}\" type=\"stop\"/>",
+                if open { 6 } else { 1 }
+            );
+            open = false;
+        }
+        if g.slur {
+            x += "<slur number=\"6\" type=\"start\"/>";
+            open = true;
+        } else if g.slur_on {
+            x += "<slur number=\"1\" type=\"start\"/>";
+        }
+        grace_slurs.push(x);
+    }
+    let carried = e.grace.iter().any(|g| g.slur_on) as u8;
     for (gi, g) in e.grace.iter().enumerate().filter(|_| it.first) {
         for (k, (pt, _)) in grace_pitches(g, written).into_iter().enumerate() {
             let _ = write!(
@@ -580,10 +667,10 @@ fn note(
                 pitch_tag(pt),
                 TYPES[g.value.trailing_zeros().min(7) as usize],
                 acc_tag(grace_key(gi, k)),
-                if k == 0 && slurred == Some(gi) {
-                    "<notations><slur number=\"6\" type=\"start\"/></notations>"
+                if k == 0 && !grace_slurs[gi].is_empty() {
+                    format!("<notations>{}</notations>", grace_slurs[gi])
                 } else {
-                    ""
+                    String::new()
                 }
             );
         }
@@ -597,17 +684,24 @@ fn note(
         if k > 0 {
             o.push_str("<chord/>");
         }
-        let _ = write!(o, "{}<duration>{}</duration>", pitch_tag(pt), it.dur);
+        let _ = write!(o, "{}<duration>{}</duration>", pitch_tag(pt), dur);
         if tied {
             o.push_str("<tie type=\"stop\"/>");
         }
         if on {
             o.push_str("<tie type=\"start\"/>");
         }
+        if drums {
+            let d = p.drum(&e.notes[k]);
+            let _ = write!(o, "<instrument id=\"P{}-I{d}\"/>", no + 1);
+        }
         let _ = write!(o, "<voice>{voice}</voice>");
         tail(o);
         o.push_str(&acc_tag(k));
         o.push_str(&tm);
+        if drums && crate::instruments::drum_cross(p.drum(&e.notes[k])) {
+            o.push_str("<notehead>x</notehead>");
+        }
         o.push_str(&staff);
         if k == 0 {
             if let Some(g) = it.beam {
@@ -655,12 +749,12 @@ fn note(
                 }
             }
             if it.first {
-                for n in 0..e.slur_start {
+                for n in carried..e.slur_start.max(carried) {
                     let _ = write!(nt, "<slur number=\"{}\" type=\"start\"/>", n + 1);
                 }
             }
             nt += &tup;
-            if it.first && slurred.is_some() {
+            if it.first && open {
                 nt += "<slur number=\"6\" type=\"stop\"/>";
             }
             // Marks sit on the first or the last written piece of a long note.
@@ -673,7 +767,10 @@ fn note(
                     .collect()
             };
             let mut orn = tags(&is_ornament);
-            if e.tremolo > 0 {
+            if let Some((first, n)) = it.pair {
+                let k = if first { "start" } else { "stop" };
+                let _ = write!(orn, "<tremolo type=\"{k}\">{n}</tremolo>");
+            } else if e.tremolo > 0 {
                 let _ = write!(orn, "<tremolo type=\"single\">{}</tremolo>", e.tremolo);
             }
             if !orn.is_empty() {
@@ -833,10 +930,15 @@ fn text(src: &str) -> Result<(Score, Report), String> {
     let parts: Vec<Node> = root.children().filter(|n| n.has_tag_name("part")).collect();
     let int = |s: Option<String>| s.and_then(|x| x.parse::<f64>().ok()).map(|x| x as i64);
     let mut starts: Vec<T> = vec![0];
+    // How much longer or shorter each part's bars are written than they last, for instruments in other meters.
+    let mut ratios: Vec<BTreeMap<usize, (T, T)>> = vec![];
     {
         let mut lens: Vec<T> = vec![];
-        for p in &parts {
+        let mut lead: Vec<(T, T)> = vec![];
+        for (pi, p) in parts.iter().enumerate() {
             let mut div = 1i64;
+            let mut meter = WHOLE;
+            let mut own = BTreeMap::new();
             for (i, m) in p
                 .children()
                 .filter(|n| n.has_tag_name("measure"))
@@ -848,6 +950,11 @@ fn text(src: &str) -> Result<(Score, Report), String> {
                         "attributes" => {
                             if let Some(d) = int(kid(n, "divisions")) {
                                 div = d.clamp(1, LARGE);
+                            }
+                            if let Some(t) = n.children().find(|c| c.has_tag_name("time")) {
+                                if let Some(m) = meter_of(&t) {
+                                    meter = m.bar();
+                                }
                             }
                         }
                         "note"
@@ -868,8 +975,18 @@ fn text(src: &str) -> Result<(Score, Report), String> {
                 if lens.len() <= i {
                     lens.push(0);
                 }
+                if pi == 0 {
+                    lead.push((meter, max));
+                } else if let Some(&(m, l)) = lead.get(i) {
+                    // Both bars are full, each in its own meter, so they are the same bar.
+                    if m != meter && max == meter && (l == m || l == 0) {
+                        own.insert(i, (m, meter));
+                        max = m;
+                    }
+                }
                 lens[i] = lens[i].max(max);
             }
+            ratios.push(own);
         }
         for l in lens {
             if l > LONGEST_BAR {
@@ -879,6 +996,7 @@ fn text(src: &str) -> Result<(Score, Report), String> {
         }
     }
     let mut ending: Option<(T, Vec<u8>)> = None;
+    let mut jumps: Vec<(T, Sign)> = vec![];
     s.end = *starts.last().unwrap();
     for (pi, p) in parts.iter().enumerate() {
         let info = infos
@@ -898,8 +1016,24 @@ fn text(src: &str) -> Result<(Score, Report), String> {
             voices: BTreeMap::new(),
             marks: BTreeMap::new(),
             clef_changes: BTreeMap::new(),
+            meters: BTreeMap::new(),
         });
+        let mut drums: BTreeMap<String, u8> = BTreeMap::new();
+        let (mut struck, mut pitched) = (false, false);
         if let Some(i) = info {
+            for x in i.children().filter(|c| c.has_tag_name("score-instrument")) {
+                let name = kid(x, "instrument-name").unwrap_or_default();
+                if let Some((id, d)) = x.attribute("id").zip(crate::instruments::drum_named(&name))
+                {
+                    drums.insert(id.into(), d);
+                }
+            }
+            for x in i.children().filter(|c| c.has_tag_name("midi-instrument")) {
+                let d = int(kid(x, "midi-unpitched")).filter(|d| (28..=110).contains(d));
+                if let Some((id, d)) = x.attribute("id").zip(d) {
+                    drums.insert(id.into(), d as u8 - 1);
+                }
+            }
             if let Some(a) = kid(*i, "part-abbreviation") {
                 part.short = a;
             }
@@ -918,6 +1052,7 @@ fn text(src: &str) -> Result<(Score, Report), String> {
         let mut tie_from: BTreeMap<Lane, Vec<Pitch>> = BTreeMap::new();
         let mut open_tup: BTreeMap<Lane, (T, T, u8, u8)> = BTreeMap::new();
         let mut wedge: BTreeMap<String, (T, bool)> = BTreeMap::new();
+        let mut dashes: BTreeMap<String, (T, String)> = BTreeMap::new();
         let mut pedals: Vec<(T, bool)> = vec![];
         let mut octave: BTreeMap<(u8, String), (T, i8)> = BTreeMap::new();
         // Grace notes waiting for the note they lead to, and slurs that began on one of them.
@@ -930,6 +1065,8 @@ fn text(src: &str) -> Result<(Score, Report), String> {
             .enumerate()
         {
             let start = starts[mi];
+            let (num, den) = ratios[pi].get(&mi).copied().unwrap_or((1, 1));
+            let ticks = |n: i64, div: i64| ticks(n, div) * num / den;
             let (mut at, mut last) = (start, start);
             for n in m.children().filter(|n| n.is_element()) {
                 match n.tag_name().name() {
@@ -1015,8 +1152,17 @@ fn text(src: &str) -> Result<(Score, Report), String> {
                                     let beats = int(kid(c, "beats"));
                                     let unit = int(kid(c, "beat-type"));
                                     if let (Some(b), Some(u @ 1..)) = (beats, unit) {
-                                        if ticks(b.clamp(0, LARGE) * 4, u) != s.meter_at(at).bar() {
-                                            skip("separate meter in one instrument");
+                                        let own = meter_of(&c);
+                                        let same =
+                                            ticks(b.clamp(0, LARGE) * 4, u) == s.meter_at(at).bar();
+                                        match own {
+                                            Some(m) if same => {
+                                                let now = p_meter(&part, &s, at);
+                                                if m != now {
+                                                    part.meters.insert(at, m);
+                                                }
+                                            }
+                                            _ => skip("instrument with barlines of its own"),
                                         }
                                     }
                                 }
@@ -1110,6 +1256,14 @@ fn text(src: &str) -> Result<(Score, Report), String> {
                         if let Some(q) = tempo.and_then(|x| x.parse::<f64>().ok()) {
                             s.tempos.insert(t, q.round().clamp(10., 400.) as u32);
                         }
+                        let told = if n.has_tag_name("sound") {
+                            Some(n)
+                        } else {
+                            n.children().find(|c| c.has_tag_name("sound"))
+                        };
+                        let told = |k: &str| told.is_some_and(|x| x.attribute(k).is_some());
+                        let mut seen: Vec<Sign> = vec![];
+                        let mut said = String::new();
                         for d in n
                             .children()
                             .filter(|c| c.has_tag_name("direction-type"))
@@ -1131,8 +1285,41 @@ fn text(src: &str) -> Result<(Score, Report), String> {
                                 }
                                 "words" => {
                                     let w = d.text().unwrap_or("").trim();
-                                    if !w.is_empty() {
+                                    if let Some(k) = Sign::read(w) {
+                                        seen.push(k);
+                                    } else if !w.is_empty()
+                                        && ["dacapo", "dalsegno", "tocoda", "fine"]
+                                            .iter()
+                                            .any(|k| told(k))
+                                    {
+                                        said = w.to_lowercase();
+                                    } else if !w.is_empty() {
                                         part.marks.entry(t).or_default().push(Mark::Text(w.into()));
+                                    }
+                                }
+                                "segno" => seen.push(Sign::Segno),
+                                "coda" if told("tocoda") || t > start => seen.push(Sign::ToCoda),
+                                "coda" => seen.push(Sign::Coda),
+                                "dashes" => {
+                                    let no = d.attribute("number").unwrap_or("1").to_string();
+                                    if d.attribute("type") == Some("stop") {
+                                        if let Some((a, w)) = dashes.remove(&no).filter(|x| x.0 < t) {
+                                            let ms = part.marks.entry(a).or_default();
+                                            ms.retain(|m| *m != Mark::Text(w.clone()));
+                                            ms.push(Mark::Hairpin {
+                                                grow: crate::signs::swell(&w) == Some(true),
+                                                end: t,
+                                                words: true,
+                                            });
+                                        }
+                                    } else if let Some(Mark::Text(w)) =
+                                        part.marks.get(&t).and_then(|m| {
+                                            m.iter().rfind(|m| {
+                                                matches!(m, Mark::Text(w) if crate::signs::swell(w).is_some())
+                                            })
+                                        })
+                                    {
+                                        dashes.insert(no, (t, w.clone()));
                                     }
                                 }
                                 "rehearsal" => {
@@ -1207,10 +1394,13 @@ fn text(src: &str) -> Result<(Score, Report), String> {
                                         let no = d.attribute("number").unwrap_or("1");
                                         if let Some((a, grow)) = wedge.remove(no) {
                                             if t > a {
-                                                part.marks
-                                                    .entry(a)
-                                                    .or_default()
-                                                    .push(Mark::Hairpin { grow, end: t });
+                                                part.marks.entry(a).or_default().push(
+                                                    Mark::Hairpin {
+                                                        grow,
+                                                        end: t,
+                                                        words: false,
+                                                    },
+                                                );
                                             }
                                         }
                                     }
@@ -1225,6 +1415,33 @@ fn text(src: &str) -> Result<(Score, Report), String> {
                                 x => skip(x),
                             }
                         }
+                        // What the file says for playing, when its words were not understood.
+                        let until = if said.contains("fine") {
+                            Until::Fine
+                        } else if said.contains("coda") {
+                            Until::Coda
+                        } else {
+                            Until::End
+                        };
+                        let same = |a: &Sign, b: &Sign| {
+                            std::mem::discriminant(a) == std::mem::discriminant(b)
+                        };
+                        for (k, x) in [
+                            ("dacapo", Sign::DaCapo(until)),
+                            ("dalsegno", Sign::DalSegno(until)),
+                            ("tocoda", Sign::ToCoda),
+                            ("fine", Sign::Fine),
+                            ("segno", Sign::Segno),
+                            ("coda", Sign::Coda),
+                        ] {
+                            if told(k) && !seen.iter().any(|y| same(&x, y)) {
+                                seen.push(x);
+                            }
+                        }
+                        if seen.contains(&Sign::ToCoda) {
+                            seen.retain(|x| *x != Sign::Coda);
+                        }
+                        jumps.extend(seen.into_iter().map(|x| (t, x)));
                     }
                     "barline" => {
                         let t = match n.attribute("location") {
@@ -1245,6 +1462,13 @@ fn text(src: &str) -> Result<(Score, Report), String> {
                             _ => None,
                         };
                         if pi == 0 {
+                            for c in n.children().filter(|c| c.is_element()) {
+                                match c.tag_name().name() {
+                                    "segno" => jumps.push((t, Sign::Segno)),
+                                    "coda" => jumps.push((t, Sign::Coda)),
+                                    _ => {}
+                                }
+                            }
                             if let Some(b) = b {
                                 let old = s.barlines.get(&t).copied();
                                 let b = match old {
@@ -1307,22 +1531,34 @@ fn text(src: &str) -> Result<(Score, Report), String> {
                                     )
                                     .transpose(transpose),
                                 )
-                            } else if let Some(u) =
-                                n.children().find(|c| c.has_tag_name("unpitched"))
-                            {
-                                skip("percussion sound mapping");
-                                Some(Pitch::new(
-                                    STEPS
-                                        .iter()
-                                        .position(|x| Some(x.to_string()) == kid(u, "display-step"))
-                                        .unwrap_or(4) as u8,
-                                    0,
-                                    int(kid(u, "display-octave")).unwrap_or(4) as i8,
-                                ))
                             } else {
-                                None
+                                n.children().find(|c| c.has_tag_name("unpitched")).map(|u| {
+                                    Pitch::new(
+                                        STEPS
+                                            .iter()
+                                            .position(|x| {
+                                                Some(x.to_string()) == kid(u, "display-step")
+                                            })
+                                            .unwrap_or(4)
+                                            as u8,
+                                        0,
+                                        int(kid(u, "display-octave")).unwrap_or(4) as i8,
+                                    )
+                                })
                             }
                         };
+                        let unpitched = has("unpitched");
+                        struck |= unpitched;
+                        pitched |= has("pitch");
+                        let drum = n
+                            .children()
+                            .find(|c| c.has_tag_name("instrument"))
+                            .and_then(|c| c.attribute("id"))
+                            .and_then(|i| drums.get(i))
+                            .or_else(|| drums.values().next().filter(|_| drums.len() == 1))
+                            .copied()
+                            .filter(|_| unpitched)
+                            .unwrap_or(0);
                         let nts = |t: &str| {
                             n.children()
                                 .filter(|c| c.has_tag_name("notations"))
@@ -1350,8 +1586,10 @@ fn text(src: &str) -> Result<(Score, Report), String> {
                                 }
                                 continue;
                             }
-                            let mut slur = false;
-                            for x in nts("slur") {
+                            let (mut slur, mut slur_end) = (false, false);
+                            let mut all = nts("slur");
+                            all.sort_by_key(|x| x.attribute("type") != Some("stop"));
+                            for x in all {
                                 let no = x.attribute("number").unwrap_or("1").to_string();
                                 match x.attribute("type") {
                                     Some("start") if !grace_slur.contains_key(&lane) => {
@@ -1360,10 +1598,14 @@ fn text(src: &str) -> Result<(Score, Report), String> {
                                     }
                                     Some("stop") if grace_slur.get(&lane) == Some(&no) => {
                                         grace_slur.remove(&lane);
-                                        list.iter_mut().for_each(|g| g.slur = false);
-                                        skip("slur between grace notes");
+                                        slur_end = true;
                                     }
-                                    Some("start" | "stop") => skip("slur on a grace note"),
+                                    Some("stop")
+                                        if !slur_end && !grace_slur.contains_key(&lane) =>
+                                    {
+                                        slur_end = true;
+                                    }
+                                    Some("start" | "stop") => skip("second slur on a grace note"),
                                     _ => {}
                                 }
                             }
@@ -1380,6 +1622,8 @@ fn text(src: &str) -> Result<(Score, Report), String> {
                                 value,
                                 slash: g.attribute("slash") == Some("yes"),
                                 slur,
+                                slur_end,
+                                slur_on: false,
                             });
                             continue;
                         }
@@ -1391,7 +1635,21 @@ fn text(src: &str) -> Result<(Score, Report), String> {
                         if dur <= 0 {
                             continue;
                         }
-                        if !has("chord") {
+                        let pair = nts("ornaments")
+                            .iter()
+                            .flat_map(|c| c.children())
+                            .find(|c| {
+                                c.has_tag_name("tremolo")
+                                    && matches!(c.attribute("type"), Some("start" | "stop"))
+                            })
+                            .map(|c| {
+                                let n = c.text().and_then(|x| x.trim().parse::<u8>().ok());
+                                (
+                                    c.attribute("type") == Some("start"),
+                                    n.unwrap_or(3).clamp(1, 4),
+                                )
+                            });
+                        if !has("chord") && pair.is_none() {
                             if let Some(tm) =
                                 n.children().find(|c| c.has_tag_name("time-modification"))
                             {
@@ -1448,6 +1706,7 @@ fn text(src: &str) -> Result<(Score, Report), String> {
                         let nt = Note {
                             pitch,
                             tie: ties.contains(&"start"),
+                            drum,
                         };
                         if has("chord") {
                             if let Some(e) = v.events.get_mut(&t) {
@@ -1489,7 +1748,9 @@ fn text(src: &str) -> Result<(Score, Report), String> {
                                     let n = c.text().and_then(|x| x.trim().parse::<u8>().ok());
                                     match (c.attribute("type").unwrap_or("single"), n) {
                                         ("single", Some(n @ 1..=4)) => e.tremolo = n,
-                                        _ => skip("tremolo between two notes"),
+                                        ("start", _) => e.pair = pair.map_or(3, |p| p.1),
+                                        ("stop", _) => {}
+                                        _ => skip("unusual tremolo"),
                                     }
                                 } else {
                                     skip(name);
@@ -1515,7 +1776,10 @@ fn text(src: &str) -> Result<(Score, Report), String> {
                             }
                             // The slur carries on past the main note, so it belongs to that note.
                             if from_grace.is_some() {
-                                e.grace.iter_mut().for_each(|g| g.slur = false);
+                                if let Some(g) = e.grace.iter_mut().rfind(|g| g.slur) {
+                                    g.slur = false;
+                                    g.slur_on = true;
+                                }
                                 e.slur_start += 1;
                             }
                             for x in ["technical", "glissando", "slide"] {
@@ -1547,43 +1811,6 @@ fn text(src: &str) -> Result<(Score, Report), String> {
                 }
             }
         }
-        if part.clefs.is_empty() {
-            part.clefs.push(Clef::Treble);
-        }
-        let need = part
-            .voices
-            .keys()
-            .map(|k| k.0 as usize + 1)
-            .max()
-            .unwrap_or(1);
-        while part.clefs.len() < need {
-            part.clefs.push(Clef::Bass);
-        }
-        // Keep only clefs that really differ from the one before.
-        for st in 0..part.clefs.len() as u8 {
-            let mut now = part.clefs[st as usize];
-            for v in part.clef_changes.values_mut() {
-                v.retain(|c| c.0 != st || c.1 != std::mem::replace(&mut now, c.1));
-            }
-        }
-        part.clef_changes.retain(|t, v| !v.is_empty() && *t < s.end);
-        part.clef_changes
-            .values_mut()
-            .for_each(|v| v.sort_by_key(|c| c.0));
-        let staves = part.clefs.len() as u8;
-        for ms in part.marks.values_mut() {
-            ms.retain(|m| !matches!(m, Mark::Octave { staff, .. } if *staff >= staves));
-        }
-        // The same sign written on both staves of a piano is one sign.
-        for ms in part.marks.values_mut() {
-            let all = std::mem::take(ms);
-            for m in all {
-                if !ms.contains(&m) {
-                    ms.push(m);
-                }
-            }
-        }
-        part.marks.retain(|_, m| !m.is_empty());
         for _ in &wedge {
             skip("hairpin with no end");
         }
@@ -1593,24 +1820,150 @@ fn text(src: &str) -> Result<(Score, Report), String> {
         for _ in grace.values().flatten() {
             skip("grace note at the end");
         }
-        // Pedal signs can be written out of order; sorted, each one lasts until the next sign.
-        pedals.sort_unstable();
-        let mut down: Option<T> = None;
-        for (t, press) in pedals.into_iter().chain([(s.end, false)]) {
-            if let Some(a) = down.take().filter(|a| *a < t) {
-                let m = part.marks.entry(a).or_default();
-                m.push(Mark::Pedal { end: t });
-            }
-            if press {
-                down = Some(t);
-            }
-        }
-        for v in part.voices.values_mut() {
-            join_ties(v);
-        }
-        part.voices.retain(|_, v| !v.is_empty());
+        // A part that also has real pitches keeps them all.
+        finish_part(&mut part, struck && !pitched, pedals, s.end, &mut skip);
         s.parts.push(part);
     }
+    let uncounted: Vec<bool> = parts.first().map_or(vec![], |p| {
+        p.children()
+            .filter(|n| n.has_tag_name("measure"))
+            .map(|m| m.attribute("implicit") == Some("yes"))
+            .collect()
+    });
+    finish_score(&mut s, &starts, &uncounted, jumps);
+    only_real_pairs(&mut s, &mut rep);
+    crate::file::validate(&s)?;
+    Ok((s, rep))
+}
+/// Put a part that was just read in order: clefs, drums, pedals, doubled signs and joined ties.
+pub(crate) fn finish_part(
+    part: &mut Part,
+    struck: bool,
+    mut pedals: Vec<(T, bool)>,
+    end: T,
+    skip: &mut impl FnMut(&str),
+) {
+    if part.clefs.is_empty() {
+        part.clefs.push(Clef::Treble);
+    }
+    if struck {
+        part.clefs[0] = Clef::Percussion;
+        part.family = "Percussion".into();
+        // One sort of drum throughout is what the whole part plays.
+        let used = drums_used(part);
+        let all = part.voices.values().flat_map(|v| v.events.values());
+        let told = all.flat_map(|e| &e.notes).all(|n| n.drum > 0);
+        part.program = match used.iter().next() {
+            Some(d) if used.len() == 1 && told => *d,
+            _ => 0,
+        };
+        let main = part.program;
+        for e in part.voices.values_mut().flat_map(|v| v.events.values_mut()) {
+            for n in &mut e.notes {
+                let usual = if main > 0 {
+                    main
+                } else {
+                    crate::instruments::drum_at(n.pitch)
+                };
+                if n.drum == usual {
+                    n.drum = 0;
+                }
+            }
+        }
+    }
+    let need = part
+        .voices
+        .keys()
+        .map(|k| k.0 as usize + 1)
+        .max()
+        .unwrap_or(1);
+    while part.clefs.len() < need {
+        part.clefs.push(Clef::Bass);
+    }
+    // Keep only clefs that really differ from the one before.
+    for st in 0..part.clefs.len() as u8 {
+        let mut now = part.clefs[st as usize];
+        for v in part.clef_changes.values_mut() {
+            v.retain(|c| c.0 != st || c.1 != std::mem::replace(&mut now, c.1));
+        }
+    }
+    part.clef_changes.retain(|t, v| !v.is_empty() && *t < end);
+    part.clef_changes
+        .values_mut()
+        .for_each(|v| v.sort_by_key(|c| c.0));
+    let staves = part.clefs.len() as u8;
+    for ms in part.marks.values_mut() {
+        ms.retain(|m| !matches!(m, Mark::Octave { staff, .. } if *staff >= staves));
+    }
+    // The same sign written on both staves of a piano is one sign.
+    for ms in part.marks.values_mut() {
+        let all = std::mem::take(ms);
+        for m in all {
+            if !ms.contains(&m) {
+                ms.push(m);
+            }
+        }
+    }
+    part.marks.retain(|_, m| !m.is_empty());
+    for v in part.voices.values_mut() {
+        let odd: Vec<T> = v
+            .events
+            .iter()
+            .filter(|(t, e)| e.pair > 0 && v.pair(**t).is_none_or(|p| p.0 != **t))
+            .map(|x| *x.0)
+            .collect();
+        for t in odd {
+            skip("unusual tremolo");
+            v.events.get_mut(&t).unwrap().pair = 0;
+        }
+    }
+    // Pedal signs can be written out of order; sorted, each one lasts until the next sign.
+    pedals.sort_unstable();
+    let mut down: Option<T> = None;
+    for (t, press) in pedals.into_iter().chain([(end, false)]) {
+        if let Some(a) = down.take().filter(|a| *a < t) {
+            let m = part.marks.entry(a).or_default();
+            m.push(Mark::Pedal { end: t });
+        }
+        if press {
+            down = Some(t);
+        }
+    }
+    for v in part.voices.values_mut() {
+        join_ties(v);
+    }
+    part.voices.retain(|_, v| !v.is_empty());
+}
+/// The same for the whole score: signatures, bars of odd lengths and jumps. `starts` has every barline.
+/// A tremolo between two notes needs two of one length in one bar, that together make a single written length.
+pub(crate) fn only_real_pairs(s: &mut Score, rep: &mut Report) {
+    let bars = s.bars();
+    let mut lost = 0;
+    for v in s.parts.iter_mut().flat_map(|p| p.voices.values_mut()) {
+        let shown = |t: T, e: &Event| {
+            let b = &bars[bars.partition_point(|b| b.start <= t).max(1) - 1];
+            crate::notate::single(2 * e.dur).is_some()
+                && v.pair(t)
+                    .is_some_and(|(a, _)| a >= b.start && a + 2 * e.dur <= b.end)
+        };
+        let lone: Vec<T> = v
+            .events
+            .iter()
+            .filter(|(t, e)| e.pair > 0 && !shown(**t, e))
+            .map(|x| *x.0)
+            .collect();
+        lost += lone.len() as u32;
+        for t in lone {
+            v.events.get_mut(&t).expect("just seen").pair = 0;
+        }
+    }
+    if lost > 0 {
+        *rep.skipped
+            .entry("tremolo between two notes of an unusual length".into())
+            .or_default() += lost;
+    }
+}
+pub(crate) fn finish_score(s: &mut Score, starts: &[T], uncounted: &[bool], jumps: Vec<(T, Sign)>) {
     s.meters.entry(0).or_insert(Meter { num: 4, den: 4 });
     s.keys.entry(0).or_insert(0);
     // Repeated identical signatures are not changes.
@@ -1631,12 +1984,6 @@ fn text(src: &str) -> Result<(Score, Report), String> {
         s.pickup = starts[1];
     }
     // Bars that do not match their meter keep their own length.
-    let uncounted: Vec<bool> = parts.first().map_or(vec![], |p| {
-        p.children()
-            .filter(|n| n.has_tag_name("measure"))
-            .map(|m| m.attribute("implicit") == Some("yes"))
-            .collect()
-    });
     for (i, w) in starts.windows(2).enumerate() {
         let len = w[1] - w[0];
         let hidden = uncounted.get(i).copied().unwrap_or(false);
@@ -1653,8 +2000,36 @@ fn text(src: &str) -> Result<(Score, Report), String> {
             );
         }
     }
-    crate::file::validate(&s)?;
-    Ok((s, rep))
+    for (t, k) in jumps {
+        let v = s.signs.entry(crate::signs::settle(s, k, t)).or_default();
+        if !v.contains(&k) {
+            v.push(k);
+        }
+    }
+}
+fn meter_of(time: &Node) -> Option<Meter> {
+    let get = |t: &str| {
+        time.children()
+            .find(|c| c.has_tag_name(t))
+            .and_then(|c| c.text())
+    };
+    let num: u32 = get("beats")?
+        .split('+')
+        .filter_map(|x| x.trim().parse::<u32>().ok().map(|x| x.min(99)))
+        .sum();
+    let den: u8 = get("beat-type")?.trim().parse().ok()?;
+    ((1..65).contains(&num) && den.is_power_of_two() && den <= 32).then_some(Meter {
+        num: num as u8,
+        den,
+    })
+}
+/// The meter a player reads at a moment, so far.
+fn p_meter(p: &Part, s: &Score, t: T) -> Meter {
+    let shared = s.meters.range(..=t).next_back().map_or(0, |m| *m.0);
+    p.meters
+        .range(shared..=t)
+        .next_back()
+        .map_or(s.meter_at(t), |m| m.1.clone())
 }
 /// Which line of its staff each voice becomes. Voices that mostly live on the staff come first, in
 /// number order; ones that only visit from another staff come after them.
@@ -1710,6 +2085,8 @@ pub fn join_ties(v: &mut Voice) {
                 && !a.arts.iter().any(|x| x.at_end())
                 && b.grace.is_empty()
                 && a.tremolo == b.tremolo
+                && a.pair == 0
+                && b.pair == 0
                 && a.cue == b.cue
                 && b.slur_start == 0;
             if same {

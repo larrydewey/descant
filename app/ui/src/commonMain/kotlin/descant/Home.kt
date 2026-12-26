@@ -34,7 +34,7 @@ val templates = listOf(
     var gone by remember { mutableStateOf<Song?>(null) }
     val scope = rememberCoroutineScope()
     suspend fun look() { songs = desk.slow("Looking for songs", "songs")?.answer?.let { json.decodeFromJsonElement(ListSerializer(Song.serializer()), it) }.orEmpty() }
-    LaunchedEffect(desk.open) { if (!desk.open) look() }
+    LaunchedEffect(desk.open, desk.state.nearby == null) { if (!desk.open) look() }
     val small = desk.platform.phone
     // Lists are given plain values: a list that watches for changes by itself can miss one.
     val shown = songs
@@ -50,6 +50,7 @@ val templates = listOf(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Pill("Choose players, key and meter", { desk.dialog = Desk.Dialog.New }, filled = true, height = 46.dp)
                     Pill("Open a file", { desk.pickFile() }, height = 46.dp)
+                    Pill("Send or receive songs", { desk.near() }, height = 46.dp)
                 }
                 Spacer(Modifier.height(22.dp))
                 Heading("Your songs", size = 26)

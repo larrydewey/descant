@@ -7,6 +7,7 @@ pub mod demo;
 #[cfg(feature = "device")]
 pub mod device;
 pub mod hear;
+pub mod near;
 pub mod pdf;
 pub mod songs;
 pub mod sound;
@@ -15,7 +16,7 @@ pub mod view;
 use descant_engine::{
     edit::{shift, slice, Edit, Editor},
     engrave::{self, Layout, Options},
-    entry, file, harmony, instruments, midi,
+    entry, file, harmony, import, instruments, midi,
     model::*,
     musicxml, notate, proof,
 };
@@ -188,6 +189,16 @@ pub enum Cmd {
     Tremolo {
         n: u8,
     },
+    /// Back and forth between this note and the next.
+    Pair {
+        n: u8,
+    },
+    /// Strike this percussion instrument, by its General MIDI key.
+    Drum {
+        key: u8,
+        #[serde(default)]
+        chord: bool,
+    },
     Grace,
     Transpose {
         steps: i32,
@@ -223,6 +234,13 @@ pub enum Cmd {
     },
     Hairpin {
         grow: bool,
+        /// Written "cresc." or "dim." instead of drawn.
+        #[serde(default)]
+        words: bool,
+    },
+    /// "Segno", "Coda", "To Coda", "Fine", "D.S. al Coda" and so on; nothing takes them away.
+    Jump {
+        text: String,
     },
     Text {
         text: String,
@@ -240,6 +258,9 @@ pub enum Cmd {
     Meter {
         num: u8,
         den: u8,
+        /// Only for the instrument with the caret. No beats: back to the meter of the others.
+        #[serde(default)]
+        own: bool,
     },
     Key {
         fifths: i8,
@@ -342,6 +363,20 @@ pub enum Cmd {
     Hum {
         on: bool,
     },
+    // Sending songs to another device
+    Near {
+        on: bool,
+        #[serde(default)]
+        name: String,
+    },
+    NearCall {
+        address: String,
+    },
+    NearAgree,
+    NearSend {
+        paths: Vec<String>,
+    },
+    NearLeave,
 }
 
 /// Keys arriving from MIDI keyboards: where the music was, and the message.
@@ -400,6 +435,7 @@ pub struct Studio {
     record: Option<Recording>,
     humming: bool,
     live: Live,
+    near_by: Option<near::Near>,
 }
 impl Default for Studio {
     fn default() -> Self {
@@ -501,6 +537,7 @@ impl Studio {
             record: None,
             humming: false,
             live: Default::default(),
+            near_by: None,
         }
     }
     pub fn score(&self) -> &Score {
@@ -568,7 +605,13 @@ impl Studio {
             let iv = self.shown(p);
             json!({
                 "t": t, "dur": e.dur,
-                "names": e.notes.iter().map(|n| n.pitch.transpose(iv).name()).collect::<Vec<_>>(),
+                "names": e.notes.iter().map(|n| if p.unpitched() {
+                    instruments::drum_name(p.drum(n)).to_string()
+                } else {
+                    n.pitch.transpose(iv).name()
+                }).collect::<Vec<_>>(),
+                "pair": e.pair,
+                "drums": e.notes.iter().filter(|_| p.unpitched()).map(|n| p.drum(n)).collect::<Vec<_>>(),
                 "arts": e.arts, "tie": e.notes.iter().any(|n| n.tie), "tremolo": e.tremolo,
                 "grace": !e.grace.is_empty(), "slur": e.slur_start > 0,
                 "lyrics": e.lyrics,
@@ -603,6 +646,8 @@ impl Studio {
                 let unit = WHOLE / b.meter.den as T;
                 (self.caret.t - b.start + b.shift) as f64 / unit as f64 + 1.0
             }),
+            "drums": here.is_some_and(|p| p.unpitched() && p.program == 0),
+            "near_by": self.near_by.as_ref().map(|n| n.state()),
             "key": s.key_at(self.caret.t),
             "meter": [s.meter_at(self.caret.t).num, s.meter_at(self.caret.t).den],
             "tempo": s.tempos.range(..=self.caret.t).next_back().map_or(96, |x| *x.1),
@@ -925,7 +970,9 @@ impl Studio {
             .map_or((self.caret.t, self.caret.t), |s| (s.from, s.to - 1));
         (
             self.bar_at(a.min(self.score().end - 1)).start,
-            self.bar_at(b.min(self.score().end - 1)).end,
+            self.bar_at(b.min(self.score().end - 1))
+                .end
+                .min(self.score().end),
         )
     }
 
@@ -970,6 +1017,26 @@ impl Studio {
         self.head = None;
         self.sel = None;
         self.room_to_write()
+    }
+    /// What a key strikes for the player with the caret: a triangle player has only a triangle.
+    fn struck(&self, key: u8) -> Option<u8> {
+        let p = self.part().filter(|p| p.unpitched())?;
+        Some(if p.program > 0 {
+            p.program
+        } else {
+            key.clamp(27, 87)
+        })
+    }
+    fn put_drum(&mut self, key: u8) -> Res<()> {
+        self.put(&[instruments::drum_place(key)])?;
+        // Two instruments can share a place on the staff, so the note says which it is.
+        self.change("Write notes", |_, _, e| {
+            for n in &mut e.notes {
+                n.drum = key;
+            }
+        })?;
+        self.ed.merge_last("Write notes");
+        Ok(())
     }
     /// There is always an empty bar to go on in.
     fn room_to_write(&mut self) -> Res<()> {
@@ -1323,7 +1390,7 @@ impl Studio {
                 if own {
                     self.load_score(file::from_bytes(&b).map_err(say)?, Some(path));
                 } else {
-                    let (mut s, r) = musicxml::import(&b)?;
+                    let (mut s, r) = import::open(&b)?;
                     if s.title.is_empty() {
                         s.title = path.file_stem().map_or(String::new(), |x| x.to_string_lossy().into());
                     }
@@ -1592,8 +1659,36 @@ impl Studio {
                 })?;
             }
             Cmd::Tremolo { n } => self.change("Tremolo", |_, _, e| {
-                e.tremolo = if e.tremolo == n { 0 } else { n.min(4) }
+                e.tremolo = if e.tremolo == n { 0 } else { n.min(4) };
+                e.pair = 0;
             })?,
+            Cmd::Pair { n } => {
+                let (t, e) = self.event().ok_or("select the first of the two notes")?;
+                let (dur, had) = (e.dur, e.pair);
+                let v = &self.part().unwrap().voices[&self.caret.lane()];
+                if had == 0 && v.events.get(&(t + dur)).is_none_or(|x| x.dur != dur) {
+                    return Err("the next note must be just as long".into());
+                }
+                self.sel = None;
+                self.change("Tremolo", |_, _, e| {
+                    e.pair = if had == n { 0 } else { n.clamp(1, 4) };
+                    e.tremolo = 0;
+                })?;
+            }
+            Cmd::Drum { key, chord } => {
+                let key = self.struck(key).ok_or("this is for unpitched percussion")?;
+                if chord {
+                    self.event().ok_or("write a note first, then add to it")?;
+                    self.sel = None;
+                    self.change("Add to chord", |_, _, e| strike(e, key))?;
+                } else {
+                    if let Some(x) = self.sel.take() {
+                        self.caret.t = x.from;
+                    }
+                    self.put_drum(key)?;
+                }
+                self.tap();
+            }
             Cmd::Grace => {
                 let k = self.score().key_at(self.caret.t);
                 self.change("Grace note", |_, _, e| {
@@ -1601,6 +1696,8 @@ impl Studio {
                         let d = e.notes[e.notes.len() - 1].pitch.dia() + 1;
                         let s = d.rem_euclid(7) as u8;
                         e.grace.push(Grace {
+                            slur_end: false,
+                            slur_on: false,
                             notes: vec![Pitch::new(s, notate::key_alter(k, s), d.div_euclid(7) as i8)],
                             value: 8,
                             slash: true,
@@ -1743,8 +1840,27 @@ impl Studio {
                 }
                 self.commit("Text", vec![Edit::Marks { part, at, marks: m }])?;
             }
-            Cmd::Hairpin { grow } => {
-                self.line("Hairpin", |end| Mark::Hairpin { grow, end }, |m| matches!(m, Mark::Hairpin { .. }))?
+            Cmd::Hairpin { grow, words } => {
+                self.line("Hairpin", |end| Mark::Hairpin { grow, end, words }, |m| matches!(m, Mark::Hairpin { .. }))?
+            }
+            Cmd::Jump { text } => {
+                let (a, z) = self.bars_touched();
+                if text.trim().is_empty() {
+                    let e = [a, z].map(|t| Edit::Signs(t, vec![])).to_vec();
+                    return self.commit("Jump", e).map(|_| Value::Null);
+                }
+                let sign = Sign::read(&text).ok_or("no such sign")?;
+                let t = if sign.at_start() { a } else { z };
+                let mut v = self.score().signs.get(&t).cloned().unwrap_or_default();
+                if v.contains(&sign) {
+                    v.retain(|x| *x != sign);
+                } else {
+                    // At one barline there is one way to go on.
+                    let jump = |s: &Sign| matches!(s, Sign::DaCapo(_) | Sign::DalSegno(_));
+                    v.retain(|x| !(jump(x) && jump(&sign)));
+                    v.push(sign);
+                }
+                self.commit("Jump", vec![Edit::Signs(t, v)])?;
             }
             Cmd::Pedal => self.line("Pedal", |end| Mark::Pedal { end }, |m| matches!(m, Mark::Pedal { .. }))?,
             Cmd::Octave { shift } => {
@@ -1769,7 +1885,28 @@ impl Studio {
                 }
                 self.commit("Speed", vec![Edit::Tempo(t, v)])?;
             }
-            Cmd::Meter { num, den } => {
+            Cmd::Meter { num, den, own: true } => {
+                if num > 32 || num > 0 && !matches!(den, 1 | 2 | 4 | 8 | 16 | 32) {
+                    return Err("that meter is not supported".into());
+                }
+                let part = self.caret.part;
+                let (from, to) = self.bars_touched();
+                let p = self.part().ok_or("add an instrument first")?;
+                let old = p.meters.range(..=from).next_back().map(|x| x.1.clone());
+                let mut e = vec![];
+                if num == 0 {
+                    e.extend(p.meters.keys().map(|t| Edit::OwnMeter(part, *t, None)));
+                } else {
+                    e.push(Edit::OwnMeter(part, from, Some(Meter { num, den })));
+                    // With a passage selected, what was there before comes back after it.
+                    if self.sel.is_some() && to < self.score().end && !p.meters.contains_key(&to) {
+                        let back = old.unwrap_or_else(|| self.score().meter_at(to));
+                        e.push(Edit::OwnMeter(part, to, Some(back)));
+                    }
+                }
+                self.commit("Meter for one instrument", e)?;
+            }
+            Cmd::Meter { num, den, .. } => {
                 if !(1..=32).contains(&num) || !matches!(den, 1 | 2 | 4 | 8 | 16 | 32) {
                     return Err("that meter is not supported".into());
                 }
@@ -1778,10 +1915,11 @@ impl Studio {
                 let old = self.score().meter_at(from);
                 let mut e = vec![Edit::Meter(from, Some(Meter { num, den }))];
                 // With a passage selected, the old meter comes back after it.
-                if let Some(to) = to.filter(|t| *t < self.score().end && !self.score().meters.contains_key(t)) {
-                    e.push(Edit::Meter(to, Some(old)));
-                }
                 let mut probe = self.score().clone_frame();
+                if let Some(to) = to.filter(|t| *t < self.score().end && !self.score().meters.contains_key(t)) {
+                    e.push(Edit::Meter(to, Some(old.clone())));
+                    probe.meters.insert(to, old);
+                }
                 probe.meters.insert(from, Meter { num, den });
                 let end = probe.bars().last().map_or(probe.end, |b| b.end);
                 e.push(Edit::End(end));
@@ -1865,6 +2003,21 @@ impl Studio {
                 self.changed();
                 self.at_caret();
             }
+            Cmd::Near { on, name } => {
+                self.near_by = None;
+                if on {
+                    self.save_if_needed()?;
+                    let folder = self.folder.as_deref().ok_or("there is no song folder")?;
+                    self.near_by = Some(near::Near::open(&name, folder)?);
+                }
+            }
+            Cmd::NearCall { address } => self.nearby()?.call(&address)?,
+            Cmd::NearAgree => self.nearby()?.agree()?,
+            Cmd::NearSend { paths } => {
+                self.save_if_needed()?;
+                self.nearby()?.send(paths.into_iter().map(PathBuf::from).collect())?;
+            }
+            Cmd::NearLeave => self.nearby()?.leave(),
             Cmd::Instruments => {
                 return Ok(json!(instruments::ALL
                     .iter()
@@ -2429,6 +2582,11 @@ impl Studio {
 
     // ---- Files ----
 
+    fn nearby(&self) -> Res<&near::Near> {
+        self.near_by
+            .as_ref()
+            .ok_or("open the sending screen first".into())
+    }
     fn save_if_needed(&mut self) -> Res<()> {
         if !self.dirty || self.score().parts.is_empty() {
             return Ok(());
@@ -2670,9 +2828,10 @@ impl Studio {
     }
     /// Take in what was played on keyboards. True when the score or the caret changed.
     pub fn pump(&mut self) -> bool {
+        let news = self.near_by.as_mut().is_some_and(|n| n.news());
         let new = std::mem::take(&mut *self.keys.lock().unwrap());
         if new.is_empty() {
-            return false;
+            return news;
         }
         if let Some(l) = &mut *self.live.lock().unwrap() {
             l.1 = self.player();
@@ -2699,20 +2858,43 @@ impl Studio {
                 continue;
             }
             let p = hear::spell(k as i32, self.score().key_at(self.caret.t));
-            let _ = if chord {
+            let _ = if let Some(k) = self.struck(k) {
+                if chord {
+                    self.sel = None;
+                    self.change("Add to chord", |_, _, e| strike(e, k))
+                } else {
+                    self.put_drum(k)
+                }
+            } else if chord {
                 self.sel = None;
                 self.change("Add to chord", |_, _, e| add(e, p))
             } else {
                 self.put(&[p])
             };
         }
-        before != (self.rev, self.caret)
+        news || before != (self.rev, self.caret)
     }
+}
+/// Add a percussion instrument to what is struck together.
+fn strike(e: &mut Event, key: u8) {
+    let pitch = instruments::drum_place(key);
+    if !e.notes.iter().any(|n| n.drum == key || n.pitch == pitch) {
+        e.notes.push(Note {
+            pitch,
+            tie: false,
+            drum: key,
+        });
+    }
+    e.notes.sort_by_key(|n| (n.pitch.dia(), n.pitch.alter));
 }
 fn add(e: &mut Event, p: Pitch) {
     if !e.notes.iter().any(|n| n.pitch.midi() == p.midi()) {
         let tie = !e.notes.is_empty() && e.notes.iter().all(|n| n.tie);
-        e.notes.push(Note { pitch: p, tie });
+        e.notes.push(Note {
+            pitch: p,
+            tie,
+            drum: 0,
+        });
     }
     tidy(e);
 }

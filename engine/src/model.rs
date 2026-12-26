@@ -100,6 +100,9 @@ pub struct Note {
     /// Tied to the same pitch in the next event. Long notes do not need this; they split by themselves.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tie: bool,
+    /// Unpitched percussion only: the General MIDI key struck, or 0 for the usual one at this place on the staff.
+    #[serde(default, skip_serializing_if = "is0")]
+    pub drum: u8,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Art {
@@ -138,6 +141,12 @@ pub struct Grace {
     /// A slur runs from here to the main note.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slur: bool,
+    /// A slur ends here: one from an earlier grace note, or else one from the music before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slur_end: bool,
+    /// A slur starts here and carries on past the main note. The main note counts it among its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slur_on: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lyric {
@@ -163,6 +172,9 @@ pub struct Event {
     /// Strokes through the stem: the note is repeated quickly. 0 to 4.
     #[serde(default, skip_serializing_if = "is0")]
     pub tremolo: u8,
+    /// Strokes of a tremolo that goes back and forth between this and the next note of the same length.
+    #[serde(default, skip_serializing_if = "is0")]
+    pub pair: u8,
     /// Another player's music, printed small as a guide and not played.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cue: bool,
@@ -174,7 +186,11 @@ impl Event {
     pub fn new(dur: T, pitches: &[Pitch]) -> Self {
         let mut notes: Vec<Note> = pitches
             .iter()
-            .map(|&pitch| Note { pitch, tie: false })
+            .map(|&pitch| Note {
+                pitch,
+                tie: false,
+                drum: 0,
+            })
             .collect();
         notes.sort_by_key(|n| (n.pitch.dia(), n.pitch.alter));
         Self {
@@ -202,6 +218,36 @@ pub struct Voice {
 impl Voice {
     pub fn is_empty(&self) -> bool {
         self.events.is_empty() && self.tuplets.is_empty()
+    }
+    /// For a note in a tremolo between two: where the first one is, and how many strokes.
+    pub fn pair(&self, t: T) -> Option<(T, u8)> {
+        let whole = |a: T| -> Option<u8> {
+            let e = self.events.get(&a).filter(|e| e.pair > 0)?;
+            let next = self.events.get(&(a + e.dur))?;
+            let free = |x: T| {
+                let u = self.tuplets.range(..=x).next_back();
+                u.is_none_or(|(s, u)| s + u.dur <= x)
+            };
+            (next.dur == e.dur && free(a) && free(a + e.dur)).then_some(e.pair)
+        };
+        // Count from the start of a run of them, so that no note belongs to two.
+        let mut a = t;
+        while let Some((&p, _)) = self
+            .events
+            .range(..a)
+            .next_back()
+            .filter(|(p, e)| *p + e.dur == a && whole(**p).is_some())
+        {
+            a = p;
+        }
+        while a < t {
+            let d = self.events.get(&a)?.dur;
+            if a + d == t {
+                return whole(a).map(|n| (a, n));
+            }
+            a += if whole(a).is_some() { 2 * d } else { d };
+        }
+        whole(t).map(|n| (t, n))
     }
 }
 
@@ -237,6 +283,9 @@ pub enum Mark {
     Hairpin {
         grow: bool,
         end: T,
+        /// Written "cresc. - - -" or "dim. - - -" instead of drawn.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        words: bool,
     },
     Pedal {
         end: T,
@@ -269,8 +318,48 @@ pub struct Part {
     /// Clefs that change along the way, as (staff, new clef).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clef_changes: BTreeMap<T, Vec<(u8, Clef)>>,
+    /// Meters only this player reads. The barlines stay together with everyone else's, so a bar of 6/8 against
+    /// 2/4 takes the same time. Each lasts until the next one here or in the score.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub meters: BTreeMap<T, Meter>,
 }
 impl Part {
+    /// Drums and cymbals: places on the staff mean instruments, not pitches.
+    pub fn unpitched(&self) -> bool {
+        self.clefs.first() == Some(&Clef::Percussion)
+    }
+    /// The General MIDI key a note strikes.
+    pub fn drum(&self, n: &Note) -> u8 {
+        match (n.drum, self.program) {
+            (0, 0) => crate::instruments::drum_at(n.pitch),
+            (0, p) => p,
+            (d, _) => d,
+        }
+    }
+    /// The bars as this player reads them.
+    pub fn bars(&self, bars: &[Bar]) -> Vec<Bar> {
+        let mut out = bars.to_vec();
+        if self.meters.is_empty() {
+            return out;
+        }
+        let mut own: Option<Meter> = None;
+        for (i, b) in out.iter_mut().enumerate() {
+            if i > 0 && bars[i - 1].meter != bars[i].meter {
+                own = None;
+            }
+            let from = if i == 0 { 0 } else { bars[i].start };
+            if let Some((_, m)) = self.meters.range(from..b.end).next_back() {
+                own = Some(m.clone());
+            }
+            if let Some(m) = own.as_ref().filter(|m| **m != b.meter) {
+                let (a, z) = (m.bar(), b.meter.bar());
+                b.stretch = (a, z);
+                b.shift = b.shift * a / z;
+                b.meter = m.clone();
+            }
+        }
+        out
+    }
     /// Every clef of one staff in order; the first is at 0.
     pub fn clef_line(&self, staff: u8) -> BTreeMap<T, Clef> {
         let first = self.clefs.get(staff as usize).copied();
@@ -339,6 +428,24 @@ impl Barline {
         matches!(self, Barline::RepeatEnd | Barline::RepeatBoth)
     }
 }
+/// Where to stop after jumping back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Until {
+    End,
+    Fine,
+    Coda,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Sign {
+    Segno,
+    Coda,
+    ToCoda,
+    Fine,
+    /// Back to the beginning.
+    DaCapo(Until),
+    /// Back to the segno.
+    DalSegno(Until),
+}
 /// First, second and later endings: played only on the numbered times through.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ending {
@@ -387,6 +494,9 @@ pub struct Score {
     pub barlines: BTreeMap<T, Barline>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub endings: BTreeMap<T, Ending>,
+    /// Jumps and the places they lead to, each at a barline.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub signs: BTreeMap<T, Vec<Sign>>,
     pub takes: BTreeMap<u32, TakeSet>,
     /// Where the players sit when the score is played.
     #[serde(default, skip_serializing_if = "Room::is_plain")]
@@ -426,6 +536,14 @@ pub struct Bar {
     pub counted: bool,
     /// How far into a full bar this one begins, so beats fall in the right places.
     pub shift: T,
+    /// Written length to real length, for a player with a meter of their own.
+    pub stretch: (T, T),
+}
+impl Bar {
+    /// A moment in the bar, as written.
+    pub fn written(&self, t: T) -> T {
+        self.start + (t - self.start) * self.stretch.0 / self.stretch.1
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OddBar {
@@ -450,6 +568,7 @@ impl Default for Score {
             rehearsal: BTreeMap::new(),
             barlines: BTreeMap::new(),
             endings: BTreeMap::new(),
+            signs: BTreeMap::new(),
             takes: BTreeMap::new(),
             room: Room::default(),
         }
@@ -520,6 +639,7 @@ impl Score {
                 pickup,
                 counted,
                 shift,
+                stretch: (1, 1),
             });
             t = end;
         }

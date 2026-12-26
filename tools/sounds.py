@@ -7,10 +7,9 @@ FluidR3 GM is by Frank Wen and others, under the MIT license; see assets/FLUIDR3
 import struct
 import sys
 
-# General MIDI programs: every instrument in engine/src/instruments.rs, and one or two of each other
-# kind so that imported scores have something close to play.
-KEEP = [0, 6, 9, 11, 12, 13, 19, 21, 24, 25, 26, 32, 40, 41, 42, 43, 45, 46, 47, 48, 52, 56, 57, 58, 59, 60,
-        64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74]
+# General MIDI programs that tools/orchestra.txt has no recordings for: keyboards, guitars, voices, saxophones,
+# English horn, recorder, and a few that imported scores ask for.
+KEEP = [0, 4, 6, 19, 21, 22, 24, 25, 26, 32, 48, 52, 64, 65, 67, 69, 74, 105]
 
 
 def chunks(b, at, end):

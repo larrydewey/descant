@@ -268,6 +268,57 @@ fn keyboards_write_chords_when_keys_are_held() {
     assert_eq!(line(&s), "C4+E4:1 G4:1");
 }
 #[test]
+fn jumps_drums_and_meters_of_ones_own() {
+    let mut s = new(&["Violin", "Drum Set"]);
+    keys(&mut s, "c4 d4");
+    go(&mut s, json!({"do": "goto", "t": 0}));
+    assert_eq!(go(&mut s, json!({"do": "pair", "n": 3}))["note"]["pair"], 3);
+    assert_eq!(go(&mut s, json!({"do": "pair", "n": 3}))["note"]["pair"], 0);
+    go(&mut s, json!({"do": "jump", "text": "Segno"}));
+    go(&mut s, json!({"do": "goto", "t": 3 * WHOLE}));
+    go(&mut s, json!({"do": "jump", "text": "D.S. al Fine"}));
+    go(&mut s, json!({"do": "jump", "text": "D.C."}));
+    assert_eq!(s.score().signs[&0], [Sign::Segno]);
+    assert_eq!(s.score().signs[&(4 * WHOLE)], [Sign::DaCapo(Until::End)]);
+    go(&mut s, json!({"do": "jump", "text": ""}));
+    assert!(!s.score().signs.contains_key(&(4 * WHOLE)));
+    go(
+        &mut s,
+        json!({"do": "hairpin", "grow": true, "words": true}),
+    );
+
+    let kit = s.score().parts[1].id;
+    go(&mut s, json!({"do": "goto", "t": 0, "part": kit}));
+    let v = go(&mut s, json!({"do": "drum", "key": 38}));
+    assert_eq!(
+        (v["drums"].as_bool(), &v["note"]["drums"]),
+        (Some(true), &json!([38]))
+    );
+    let v = go(&mut s, json!({"do": "drum", "key": 42, "chord": true}));
+    assert_eq!(v["note"]["drums"], json!([38, 42]));
+    assert_eq!(
+        go(&mut s, json!({"do": "undo"}))["note"]["drums"],
+        json!([38])
+    );
+    go(&mut s, json!({"do": "undo"}));
+    assert!(
+        s.score().parts[1].voices.values().all(|v| v.is_empty()),
+        "one step to undo"
+    );
+    go(&mut s, json!({"do": "goto", "t": 0, "part": kit}));
+    go(
+        &mut s,
+        json!({"do": "meter", "num": 12, "den": 8, "own": true}),
+    );
+    assert_eq!(s.score().parts[1].meters[&0], Meter { num: 12, den: 8 });
+    assert_eq!(s.score().meter_at(0), Meter { num: 4, den: 4 });
+    go(
+        &mut s,
+        json!({"do": "meter", "num": 0, "den": 0, "own": true}),
+    );
+    assert!(s.score().parts[1].meters.is_empty());
+}
+#[test]
 fn songs_are_saved_by_themselves() {
     let dir = std::env::temp_dir().join(format!("descant-test-{}", std::process::id()));
     let mut s = Studio::new();
@@ -363,7 +414,11 @@ fn anything() -> impl Strategy<Value = Value> {
         2 => Just(json!({"do": "redo"})),
         1 => ("[a-z]{0,6}", -1i32..2).prop_map(|(w, g)| json!({"do": "lyric", "verse": 1, "text": w, "go": g})),
         1 => (prop_oneof![Just("C"), Just("F#m7"), Just("")], -1i32..2).prop_map(|(w, g)| json!({"do": "chord", "text": w, "go": g})),
-        1 => any::<bool>().prop_map(|g| json!({"do": "hairpin", "grow": g})),
+        1 => any::<bool>().prop_map(|g| json!({"do": "hairpin", "grow": g, "words": !g})),
+        1 => (0u8..5).prop_map(|n| json!({"do": "pair", "n": n})),
+        3 => (20u8..90, any::<bool>()).prop_map(|(k, c)| json!({"do": "drum", "key": k, "chord": c})),
+        1 => prop_oneof![Just("Segno"), Just("Coda"), Just("To Coda"), Just("Fine"), Just("D.S. al Coda"), Just("D.C. al Fine"), Just("")].prop_map(|t| json!({"do": "jump", "text": t})),
+        1 => (0u8..13, prop_oneof![Just(4u8), Just(8)]).prop_map(|(n, d)| json!({"do": "meter", "num": n, "den": d, "own": true})),
         1 => Just(json!({"do": "pedal"})),
         1 => (-2i8..3).prop_map(|s| json!({"do": "octave", "shift": s})),
         1 => (1u8..10, prop_oneof![Just(2u8), Just(4), Just(8), Just(16)]).prop_map(|(n, d)| json!({"do": "meter", "num": n, "den": d})),
@@ -390,7 +445,7 @@ proptest! {
     /// Whatever is pressed, in any order, the score stays one that can be saved, drawn, played and undone.
     #[test]
     fn any_keys_in_any_order(cmds in prop::collection::vec(anything(), 1..60)) {
-        let mut s = new(&["Voice", "Piano"]);
+        let mut s = new(&["Voice", "Piano", "Drum Set"]);
         let first = s.score().clone();
         s.picture("ribbon");
         for (i, c) in cmds.iter().enumerate() {

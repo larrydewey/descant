@@ -107,7 +107,8 @@ import kotlin.math.roundToInt
             Key("Get softer", { desk.run("hairpin", "grow" to false) }, on = false, shortcut = ">") { c -> Hairpin(c, false) }
             }
         }
-        if (!desk.platform.phone) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
+        if (s.drums && !desk.platform.phone) Pads(desk, Modifier.fillMaxWidth().height(96.dp))
+        else if (!desk.platform.phone) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
             WordsBox(desk, Modifier.weight(1.3f))
             ChordBox(desk, Modifier.weight(1f))
         }
@@ -160,6 +161,7 @@ private fun shape(d: Long): Triple<Int, Int, Boolean>? {
     val title = when {
         part == null -> "No instruments"
         s.sel != null -> "Selected passage"
+        s.note != null && s.note.drums.isNotEmpty() -> s.note.names.singleOrNull() ?: "${s.note.names.size} together"
         s.note != null -> s.note.names.joinToString(" ") { it.dropLastWhile(Char::isDigit).replace("#", "♯").replace("b", "♭") }
         else -> "Ready to write"
     }

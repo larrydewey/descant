@@ -26,6 +26,9 @@ pub enum Edit {
     Rehearsal(T, Option<String>),
     Barline(T, Option<Barline>),
     Ending(T, Option<Ending>),
+    Signs(T, Vec<Sign>),
+    /// A meter for one player only.
+    OwnMeter(u32, T, Option<Meter>),
     /// Every clef change at one moment, as (staff, clef); empty for none.
     Clefs {
         part: u32,
@@ -134,6 +137,14 @@ fn apply(s: &mut Score, e: Edit) -> Result<Edit, EditError> {
                 return Err(EditError::BadRange);
             }
             Edit::Ending(t, swap(&mut s.endings, t, v))
+        }
+        Edit::Signs(t, v) => {
+            let new = (!v.is_empty()).then_some(v);
+            Edit::Signs(t, swap(&mut s.signs, t, new).unwrap_or_default())
+        }
+        Edit::OwnMeter(part, t, v) => {
+            let p = s.part_mut(part).ok_or(EditError::NoSuchPart(part))?;
+            Edit::OwnMeter(part, t, swap(&mut p.meters, t, v))
         }
         Edit::Clefs { part, at, clefs } => {
             let p = s.part_mut(part).ok_or(EditError::NoSuchPart(part))?;
@@ -383,6 +394,9 @@ impl Editor {
             let p = self.score.part(id).ok_or(EditError::NoSuchPart(id))?;
             for (&lane, v) in &p.voices {
                 let mut music = slice(v, from, to);
+                if p.unpitched() {
+                    continue;
+                }
                 for e in music.events.values_mut() {
                     for n in &mut e.notes {
                         n.pitch = n.pitch.transpose(by);

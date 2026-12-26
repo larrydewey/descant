@@ -38,14 +38,16 @@ pub fn check(s: &Score) -> Vec<Issue> {
             for (&t, e) in &v.events {
                 for n in &e.notes {
                     let m = n.pitch.midi();
-                    if m < p.range.0 {
+                    // A place on a drum staff is not a pitch, so there is no range to leave.
+                    let pitched = !p.unpitched();
+                    if pitched && m < p.range.0 {
                         add(
                             t,
                             Kind::Range,
                             format!("{} is below the usual range", n.pitch.name()),
                         );
                     }
-                    if m > p.range.1 {
+                    if pitched && m > p.range.1 {
                         add(
                             t,
                             Kind::Range,

@@ -1,17 +1,22 @@
-use descant_engine::{engrave, entry, file, harmony, instruments, midi, model::*, musicxml, proof};
+use descant_engine::{
+    engrave, entry, file, harmony, import, instruments, midi, model::*, musicxml, proof,
+};
 use descant_studio::{demo, pdf::pdf};
 use std::{fs, path::Path, process::ExitCode, time::Instant};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 const HELP: &str = "descant: write, check and print music
 
-  descant convert IN OUT [options]   .descant .musicxml .mxl in; also .mid .pdf .svg out
+  descant convert IN OUT [options]   turn one kind of file into another
   descant check IN                   proofread a score
   descant chords IN PART             suggest chords from a part
   descant play-notes 'e8 d8 e4' OUT  typed notes straight to a file
   descant demo DIR                   write the sample scores
   descant bench                      time the engine on a very large score
   descant --version
+
+  reads   .descant .musicxml .mxl .mscz .mscx .mid
+  writes  .descant .musicxml .mid .pdf .svg
 
   --part NAME     only this instrument        --staff MM   staff height (default 7)
   --paper a4|letter|tabloid                   --concert    show sounding pitch
@@ -21,7 +26,7 @@ fn load(p: &str) -> Res<Score> {
     if p.ends_with(".descant") {
         return Ok(file::from_bytes(&b)?);
     }
-    let (s, r) = musicxml::import(&b)?;
+    let (s, r) = import::open(&b)?;
     for (k, n) in &r.skipped {
         eprintln!("not kept: {k} ({n})");
     }
@@ -77,7 +82,7 @@ fn store(s: &Score, out: &str, o: &engrave::Options) -> Res<()> {
     {
         "descant" => file::save(Path::new(out), s)?,
         "musicxml" | "xml" => fs::write(out, musicxml::export(s))?,
-        "mid" => fs::write(out, midi::export(s))?,
+        "mid" | "midi" => fs::write(out, midi::export(s))?,
         "pdf" => fs::write(out, pdf(&engrave::layout(s, o))?)?,
         "svg" => {
             let l = engrave::layout(s, o);

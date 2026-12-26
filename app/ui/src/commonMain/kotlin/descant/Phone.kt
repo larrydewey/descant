@@ -36,7 +36,7 @@ private enum class Drawer(val title: String) { Write("Write"), Signs("Signs"), W
         Box {
             Key("More", { more = true }, ground = Color.Transparent, width = 40.dp, height = 48.dp) { c -> Canvas(Modifier.size(20.dp)) { for (d in -1..1) drawCircle(c, 2f * density, Offset(size.width / 2, size.height / 2 + d * 6 * density)) } }
             DropdownMenu(more, { more = false }, containerColor = Color.White) {
-                for ((name, what) in listOf("Save or share" to Desk.Dialog.Share, "Instruments" to Desk.Dialog.Players, "Proofread" to Desk.Dialog.Proof, "Suggest chords" to Desk.Dialog.Suggest, "Find anything" to Desk.Dialog.Search))
+                for ((name, what) in listOf("Save or share" to Desk.Dialog.Share, "Send to another device" to Desk.Dialog.Near, "Instruments" to Desk.Dialog.Players, "Proofread" to Desk.Dialog.Proof, "Suggest chords" to Desk.Dialog.Suggest, "Find anything" to Desk.Dialog.Search))
                     DropdownMenuItem({ Say(name) }, onClick = { more = false; desk.find(what) })
             }
         }
@@ -95,7 +95,8 @@ fun stepName(d: Int, key: Int): String {
             Key("Dotted", { desk.run("dot") }, Modifier.weight(1f), on = s.dots > 0, height = 46.dp, stretch = true) { SymbolIcon(desk.symbols, "dot", it, 1.3f) }
             Key("Triplet", { desk.run("triplet") }, Modifier.weight(1f), on = s.triplet, height = 46.dp, stretch = true) { Say("3", size = 20, color = it, weight = FontWeight.Bold) }
         }
-        Row(Modifier.fillMaxWidth().weight(1f), Arrangement.spacedBy(5.dp), Alignment.Bottom) {
+        if (s.drums) Pads(desk, Modifier.fillMaxWidth().weight(1f))
+        else Row(Modifier.fillMaxWidth().weight(1f), Arrangement.spacedBy(5.dp), Alignment.Bottom) {
             for (i in 0..7) {
                 val d = low + i
                 val name = stepName(d, s.key)

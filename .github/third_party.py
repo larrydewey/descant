@@ -58,5 +58,7 @@ if "--app" in sys.argv:
     print("Skia, under the BSD 3-Clause License:\n")
     print(SKIA)
     print("=" * 78)
+    print("The instruments of the orchestra are recordings from VSCO 2 Community Edition and the Versilian Community")
+    print("Sample Library, by Versilian Studios, which gave them to everyone (CC0 1.0).")
     print("FluidR3 GM sounds, under the MIT License: see FLUIDR3-LICENSE.txt.")
     print("The computer app carries the Eclipse Temurin Java runtime; its licenses are in runtime/legal.")

@@ -176,6 +176,8 @@ struct Staff<'a> {
     lanes: Vec<(u8, &'a Voice, Vec<Vec<Item>>)>,
     rests: Vec<bool>,
     has_octaves: bool,
+    /// The bars as this player reads them.
+    bars: Vec<Bar>,
 }
 impl Staff<'_> {
     fn clef_at(&self, t: T) -> Clef {
@@ -183,6 +185,9 @@ impl Staff<'_> {
             .range(..=t)
             .next_back()
             .map_or(Clef::Treble, |c| *c.1)
+    }
+    fn changes_meter(&self, b: usize) -> bool {
+        b > 0 && self.bars[b].meter != self.bars[b - 1].meter
     }
     /// Octaves that notes starting at `t` are printed below where they sound.
     fn octave(&self, t: T) -> i8 {
@@ -319,12 +324,13 @@ pub fn layout(s: &Score, o: &Options) -> Layout {
         .collect();
     let mut staves: Vec<Staff> = vec![];
     for p in &sel {
+        let own = p.bars(&bars);
         for no in 0..p.clefs.len() {
             let mut lanes: Vec<_> = p
                 .voices
                 .iter()
                 .filter(|(l, _)| l.0 as usize == no)
-                .map(|(l, v)| (l.1, v, notate::voice(&bars, v, l.1 == 0)))
+                .map(|(l, v)| (l.1, v, notate::voice(&own, v, l.1 == 0)))
                 .collect();
             lanes.sort_by_key(|l| l.0);
             let rests = (0..bars.len())
@@ -350,6 +356,7 @@ pub fn layout(s: &Score, o: &Options) -> Layout {
                 },
                 lanes,
                 rests,
+                bars: own.clone(),
             });
         }
     }
@@ -399,7 +406,7 @@ pub fn layout(s: &Score, o: &Options) -> Layout {
             .map(|x| key_w(key_for(x, bars[b].key, o.concert)))
             .fold(0.0, f64::max);
         4.1 + k
-            + if first || (b > 0 && bars[b].meter != bars[b - 1].meter) {
+            + if first || new_meter(&staves, b) {
                 3.0
             } else {
                 0.0
@@ -631,6 +638,9 @@ pub fn layout(s: &Score, o: &Options) -> Layout {
     Layout { pages, space_mm }
 }
 /// In a concert-pitch score, piccolo and double bass still move by whole octaves.
+fn new_meter(staves: &[Staff], b: usize) -> bool {
+    staves.iter().any(|x| x.changes_meter(b))
+}
 fn octaves_only(i: Interval) -> Interval {
     if i.steps % 7 == 0 {
         i
@@ -639,7 +649,7 @@ fn octaves_only(i: Interval) -> Interval {
     }
 }
 fn key_for(st: &Staff, k: i8, concert: bool) -> i8 {
-    if concert {
+    if concert && !st.part.unpitched() {
         k
     } else {
         written_key(k, st.part)
@@ -753,6 +763,8 @@ fn silent_run(s: &Score, staves: &[Staff], bars: &[Bar], i: usize) -> usize {
         && !s.rehearsal.contains_key(&bars[j].start)
         && !s.tempos.contains_key(&bars[j].start)
         && !s.barlines.contains_key(&bars[j].start)
+        && !s.signs.contains_key(&bars[j].start)
+        && !new_meter(staves, j)
         && !s.endings.contains_key(&bars[j].start)
         && !s.endings.values().any(|e| e.end == bars[j].start)
         && !staves.iter().any(|x| x.clefs.contains_key(&bars[j].start))
@@ -779,7 +791,7 @@ fn plan(
             1
         };
         let new_key = bi > 0 && bars[bi - 1].key != b.key;
-        let new_meter = bi > 0 && bars[bi - 1].meter != b.meter;
+        let new_meter = new_meter(staves, bi);
         let mut head = 0.9;
         if new_key {
             head += staves
@@ -795,7 +807,8 @@ fn plan(
                 + 0.4;
         }
         if new_meter {
-            head += 2.6;
+            let wide = |x: &Staff| x.bars[bi].meter.num > 9 || x.bars[bi].meter.den > 9;
+            head += if staves.iter().any(wide) { 4.2 } else { 2.6 };
         }
         if s.starts_repeat(b.start) {
             head += 1.4;
@@ -1412,14 +1425,17 @@ fn staff(
     ops.push(Op::Glyph(cg, ind + 0.55, cy, 1.0));
     let k0 = key_for(st, b0.key, o.concert);
     key(&mut ops, st.clef_at(b0.start), k0, 0, ind + 3.7);
-    if first || cells[0].new_meter {
+    if first || st.changes_meter(cells[0].bars.0) {
         meter(
             &mut ops,
-            &b0.meter,
+            &st.bars[cells[0].bars.0].meter,
             ind + 3.7 + key_max(st, b0.key, o) + 0.2,
         );
     }
     let mut placed: Vec<Placed> = vec![];
+    // Middle, lowest and highest head of each grace note, by voice and main note.
+    type Heads = Vec<(f64, f64, f64)>;
+    let mut small_at: HashMap<(usize, T), Heads> = HashMap::new();
     for (ci, c) in cells.iter().enumerate() {
         let b = &bars[c.bars.0];
         if ci > 0 {
@@ -1430,8 +1446,8 @@ fn staff(
                 key(&mut ops, st.clef_at(b.start), k, old, x);
                 x += key_w(k).max(key_w(old)) + 0.3;
             }
-            if c.new_meter {
-                meter(&mut ops, &b.meter, x);
+            if st.changes_meter(c.bars.0) {
+                meter(&mut ops, &st.bars[c.bars.0].meter, x);
             }
         }
         // A new clef goes before the barline, or before the note it is for; either way, small.
@@ -1614,7 +1630,7 @@ fn staff(
                     let to = main.map_or((x, 2.0), |p| (p.x + p.w / 2.0, p.bot));
                     let x0 = x - grace_w(accs, (si, bi, li, ii), e);
                     let y = |p: Pitch| yof(p, it.t);
-                    graces(
+                    let at = graces(
                         &mut ops,
                         st,
                         accs,
@@ -1625,6 +1641,7 @@ fn staff(
                         &y,
                         to,
                     );
+                    small_at.insert((li, ev), at);
                 }
             }
         }
@@ -1638,6 +1655,7 @@ fn staff(
     }
     // Stems and beams.
     let item = |p: &Placed| &st.lanes[p.li].2[p.bi][p.ii];
+    let drums = st.part.unpitched();
     let mut i = 0;
     let mut idx: Vec<usize> = (0..placed.len()).collect();
     idx.sort_by_key(|&i| (placed[i].li, placed[i].bi, placed[i].ii));
@@ -1647,7 +1665,11 @@ fn staff(
             i += 1;
             continue;
         }
-        if let Some(g) = it.beam {
+        let next = idx.get(i + 1).map(|&k| item(&placed[k]).pair);
+        if let (Some((true, n)), Some(Some((false, _)))) = (it.pair, next) {
+            back_and_forth(&mut ops, &mut placed, [idx[i], idx[i + 1]], it.base, n);
+            i += 2;
+        } else if let Some(g) = it.beam {
             let mut j = i;
             while j < idx.len()
                 && item(&placed[idx[j]]).beam == Some(g)
@@ -1736,7 +1758,23 @@ fn staff(
                 y: h.1,
                 w: p.w,
             }));
-            if small {
+            let event = &st.lanes[p.li].1.events[&it.event.unwrap()];
+            let cross = drums
+                && event
+                    .notes
+                    .get(k)
+                    .is_some_and(|n| crate::instruments::drum_cross(st.part.drum(n)));
+            if cross {
+                let (a, z) = (hx + 0.08, hx + HEAD - 0.08);
+                ops.push(Op::Line(a, h.1 - 0.45, z, h.1 + 0.45, 0.2));
+                ops.push(Op::Line(a, h.1 + 0.45, z, h.1 - 0.45, 0.2));
+                if it.base <= 2 {
+                    // Long ones are circled.
+                    let m = (a + z) / 2.0;
+                    ops.push(Op::Arc(m - 0.85, h.1, m + 0.85, h.1, -1.1));
+                    ops.push(Op::Arc(m - 0.85, h.1, m + 0.85, h.1, 1.1));
+                }
+            } else if small {
                 // Keep the small head against the stem.
                 let dx = if p.up { p.w * (1.0 - SMALL) } else { 0.0 };
                 ops.push(Op::Glyph(g, hx + dx, h.1, SMALL));
@@ -1925,26 +1963,43 @@ fn staff(
             }
         }
         // Slurs: match starts with stops along the whole lane, then draw what is on this line.
-        if l.1.events.values().all(|e| e.slur_start == 0) {
+        if l.1
+            .events
+            .values()
+            .all(|e| e.slur_start == 0 && e.grace.iter().all(|g| !g.slur_end))
+        {
             continue;
         }
         let (t0, t1) = (
             bars[cells[0].bars.0].start,
             bars[cells[cells.len() - 1].bars.1 - 1].end,
         );
-        let mut open: Vec<T> = vec![];
-        let mut spans = vec![];
+        // Each end is a note, or one of the grace notes before it.
+        type End = (T, Option<usize>);
+        let mut open: Vec<End> = vec![];
+        let mut spans: Vec<(End, End)> = vec![];
         for (&t, e) in l.1.events.range(..t1 + WHOLE * 64) {
+            let mut own = false;
+            for (g, gr) in e.grace.iter().enumerate() {
+                if gr.slur_end {
+                    if let Some(a) = open.pop().filter(|_| !own) {
+                        spans.push((a, (t, Some(g))));
+                    }
+                    own = false;
+                }
+                own |= gr.slur;
+            }
             for _ in 0..e.slur_stop {
                 if let Some(a) = open.pop() {
-                    spans.push((a, t));
+                    spans.push((a, (t, None)));
                 }
             }
+            let mut from = e.grace.iter().position(|g| g.slur_on);
             for _ in 0..e.slur_start {
-                open.push(t);
+                open.push((t, from.take()));
             }
         }
-        for (a, z) in spans {
+        for ((a, ga), (z, gz)) in spans {
             if z < t0 || a >= t1 {
                 continue;
             }
@@ -1971,13 +2026,22 @@ fn staff(
                     p.bot.max(if p.up { -9.0 } else { p.tip }) + 0.75
                 }
             };
+            let grace = |t: T, g: Option<usize>| {
+                let v = small_at.get(&(li, t))?;
+                let (x, low, high) = *v.get(g?)?;
+                Some((x, if above { high - 0.6 } else { low + 0.6 }))
+            };
             let (x1, y1) = if a < t0 {
                 (x_start, y(p))
+            } else if let Some(at) = grace(a, ga) {
+                at
             } else {
                 (p.x + p.w / 2.0, y(p))
             };
             let (x2, y2) = if z >= t1 {
                 (x_stop, y(q))
+            } else if let Some(at) = grace(z, gz) {
+                at
             } else {
                 (q.x + q.w / 2.0, y(q))
             };
@@ -2232,7 +2296,7 @@ fn staff(
                             along = cx - x + 1.0;
                         }
                     }
-                    Mark::Hairpin { grow, end } => {
+                    Mark::Hairpin { grow, end, words } => {
                         if *end <= t0 || t >= t1 {
                             continue;
                         }
@@ -2250,7 +2314,26 @@ fn staff(
                         let a = xat(t).map_or(x_start + 1.0, |x| x + dw(t).unwrap_or(-0.2) + 0.2);
                         let z = xat(*end)
                             .map_or(x_stop, |x| x - if dw(*end).is_some() { 1.0 } else { 0.0 });
-                        if z - a > 0.8 {
+                        if *words {
+                            // The word where it begins, and dashes to where it ends.
+                            let w = if *grow { "cresc." } else { "dim." };
+                            let mut x = a;
+                            if t >= t0 {
+                                ops.push(Op::Text {
+                                    x: a,
+                                    y,
+                                    size: 2.0,
+                                    anchor: Anchor::Start,
+                                    face: Face::Italic,
+                                    s: w.into(),
+                                });
+                                x += text_w(w, 2.0) + 0.8;
+                            }
+                            while x + 0.7 < z {
+                                ops.push(Op::Line(x, y - 0.4, x + 0.7, y - 0.4, 0.13));
+                                x += 2.6;
+                            }
+                        } else if z - a > 0.8 {
                             let (h1, h2) = if *grow { (0.0, 0.6) } else { (0.6, 0.0) };
                             let ym = y - 0.45;
                             ops.push(Op::Line(a, ym - h1, z, ym - h2, 0.13));
@@ -2355,6 +2438,8 @@ fn staff(
         if any {
             y -= 2.8;
         }
+        // What stands over the staff already, from and to, and how high.
+        let mut taken: Vec<(f64, f64, f64)> = vec![];
         for (&t, q) in s.tempos.range(t0..t1) {
             if let Some(x) = xat(t) {
                 let x = if t == t0 && first { ind + 4.2 } else { x };
@@ -2372,6 +2457,31 @@ fn staff(
                     face: Face::Bold,
                     s: format!("= {q}"),
                 });
+                let long = text_w(&format!("= {q}"), 2.1);
+                taken.push((x + push, x + push + 1.35 + long, y));
+            }
+        }
+        // Jumps: the places they lead to over the start of a bar, the jumps themselves over the end of one.
+        for (&t, v) in s.signs.range(t0..=t1) {
+            for k in v {
+                if k.at_start() {
+                    let Some(ci) = cells.iter().position(|c| bars[c.bars.0].start == t) else {
+                        continue;
+                    };
+                    let push = if s.tempos.contains_key(&t) || s.rehearsal.contains_key(&t) {
+                        -2.6
+                    } else {
+                        0.2
+                    };
+                    let x = if ci == 0 {
+                        ind + 1.2
+                    } else {
+                        edges[ci].0 + push
+                    };
+                    let g = if *k == Sign::Segno { "segno" } else { "coda" };
+                    ops.push(Op::Glyph(g, x, y, 0.8));
+                    taken.push((x - 0.4, x + 3.0, y));
+                }
             }
         }
         for (&t, r) in s.rehearsal.range(t0..t1) {
@@ -2394,6 +2504,37 @@ fn staff(
                     face: Face::Bold,
                     s: r.clone(),
                 });
+                taken.push((x, x + w, y));
+            }
+        }
+        for (&t, v) in s.signs.range(t0..=t1) {
+            let Some(ci) = cells.iter().position(|c| bars[c.bars.1 - 1].end == t) else {
+                continue;
+            };
+            for k in v.iter().filter(|k| !k.at_start()) {
+                let x = edges[ci].1 - 0.2;
+                let w = k.words();
+                let sign = *k == Sign::ToCoda;
+                let long = text_w(w, 2.1) + if sign { 2.6 } else { 0.0 };
+                // In a short bar it goes above whatever is there.
+                let mut y = y;
+                while let Some(o) = taken.iter().find(|o| {
+                    o.2 - y < 2.8 && y - o.2 < 2.8 && o.0 < x + 0.5 && o.1 > x - long - 0.5
+                }) {
+                    y = o.2 - 2.9;
+                }
+                taken.push((x - long, x, y));
+                ops.push(Op::Text {
+                    x: x - if sign { 2.6 } else { 0.0 },
+                    y,
+                    size: 2.1,
+                    anchor: Anchor::End,
+                    face: Face::Bold,
+                    s: w.into(),
+                });
+                if sign {
+                    ops.push(Op::Glyph("coda", x - 2.3, y, 0.62));
+                }
             }
         }
         // Ending brackets go above everything else on the line.
@@ -2461,7 +2602,8 @@ fn graces(
     up: bool,
     yof: &dyn Fn(Pitch) -> f64,
     to: (f64, f64),
-) {
+) -> Vec<(f64, f64, f64)> {
+    let mut at_all = vec![];
     let w = HEAD * SMALL;
     let sg = if up { -1.0 } else { 1.0 };
     // Stem position and the ends of the chord nearest the head and the tip.
@@ -2500,6 +2642,12 @@ fn graces(
         let (low, high) = (yof(ps[0].0), yof(ps[ps.len() - 1].0));
         let (root, near) = if up { (low, high) } else { (high, low) };
         stems.push((if up { hx + w - 0.05 } else { hx + 0.05 }, root, near));
+        at_all.push((hx + w / 2.0, low, high));
+        if gr.slur_end {
+            if let Some((sx, sy)) = slur.take() {
+                ops.push(Op::Arc(sx, sy + 0.6, hx + w / 2.0, low + 0.6, 0.6));
+            }
+        }
         if gr.slur {
             slur = Some((hx + w / 2.0, low));
         }
@@ -2539,6 +2687,78 @@ fn graces(
     }
     if let Some((sx, sy)) = slur {
         ops.push(Op::Arc(sx, sy + 0.6, to.0 - 0.3, to.1 + 0.7, 0.7));
+    }
+    at_all
+}
+/// Two notes a tremolo goes back and forth between: stems the same way, and strokes from one to the other.
+fn back_and_forth(ops: &mut Vec<Op>, placed: &mut [Placed], two: [usize; 2], base: u16, n: u8) {
+    let up = {
+        let [p, q] = two.map(|i| &placed[i]);
+        if p.up == q.up {
+            p.up
+        } else {
+            p.top + p.bot + q.top + q.bot > 8.0
+        }
+    };
+    let sg = if up { -1.0 } else { 1.0 };
+    let beams = (base.max(4).trailing_zeros() - 2) as f64;
+    let deep = (beams + n as f64) * 0.76;
+    for i in two {
+        let p = &mut placed[i];
+        p.up = up;
+        if base >= 2 {
+            p.stem_x = if up { p.x + HEAD - 0.06 } else { p.x + 0.06 };
+            let near = if up { p.top } else { p.bot };
+            p.tip = near + sg * (2.2 + deep).max(3.5);
+            p.tip = if up { p.tip.min(2.0) } else { p.tip.max(2.0) };
+        } else {
+            p.stem_x = p.x + p.w / 2.0;
+            p.tip = if up { p.top } else { p.bot };
+        }
+    }
+    let [p, q] = two.map(|i| &placed[i]);
+    let (mut a, mut z) = ((p.stem_x, p.tip), (q.stem_x, q.tip));
+    if base < 2 {
+        a = (
+            p.x + p.w + 0.5,
+            (p.top + p.bot) / 2.0 - 0.6 * n as f64 / 2.0,
+        );
+        z = (q.x - 0.5, (q.top + q.bot) / 2.0 - 0.6 * n as f64 / 2.0);
+    } else {
+        // Not too steep.
+        let rise = (z.1 - a.1).clamp(-1.5, 1.5);
+        if up {
+            let y = a.1.min(z.1 - rise);
+            (a.1, z.1) = (y, y + rise);
+        } else {
+            let y = a.1.max(z.1 - rise);
+            (a.1, z.1) = (y, y + rise);
+        }
+        for (i, y) in [(two[0], a.1), (two[1], z.1)] {
+            let p = &mut placed[i];
+            p.tip = y;
+            let foot = if up { p.bot - 0.17 } else { p.top + 0.17 };
+            ops.push(Op::Line(p.stem_x, foot, p.stem_x, y, 0.12));
+        }
+    }
+    let y = |x: f64| a.1 + (z.1 - a.1) * (x - a.0) / (z.0 - a.0).max(0.1);
+    let down = if base < 2 { 1.0 } else { -sg };
+    for l in 0..beams as i32 + n as i32 {
+        // Beams touch the stems and strokes do not, except that half notes' strokes may look like beams.
+        let gap = if (l as f64) < beams || base < 2 {
+            0.0
+        } else {
+            0.7
+        };
+        let (x1, x2) = (a.0 + gap, z.0 - gap);
+        let d = down * l as f64 * 0.76;
+        let t = down * 0.5;
+        ops.push(Op::Poly(vec![
+            (x1, y(x1) + d),
+            (x2, y(x2) + d),
+            (x2, y(x2) + d + t),
+            (x1, y(x1) + d + t),
+        ]));
     }
 }
 fn acc_glyph(a: i8) -> &'static str {

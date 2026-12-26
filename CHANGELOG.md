@@ -1,5 +1,27 @@
 # Changes
 
+## 0.3.0
+
+**New**
+
+- **An orchestra of real recordings.** Strings, winds, brass, harp, timpani and percussion are now recorded instruments, tuned and evened out one by one. Short, plucked and trembling notes, and muted trumpets and horns, have recordings of their own. Pianos, organs, voices, guitars and saxophones are still the earlier sounds.
+- **Playing that follows the page**: crescendos really grow, slurs join, and trills, turns, rolled chords, and "pizz." are played.
+- **Opens MuseScore files** (`.mscz` and `.mscx`, from MuseScore 2, 3 and 4) and **MIDI files**, as well as MusicXML
+- **Jumps**: "D.C.", "D.S.", "To Coda", "Coda", "Segno" and "Fine" can be written, and playback follows them
+- **Send songs to another device** on the same network, straight and encrypted. Both people compare a six-digit number first, and nothing that arrives replaces a song.
+- **Drums**: a drum set with a button for every instrument, and percussion staves in every kind of file
+- Tremolos between two notes, "cresc. - - -" and "dim. - - -", slurs on small notes, and a meter for one instrument that differs from the others
+
+**Before you start**
+
+- The downloads are larger, about 300 MB, because of the recordings.
+- They are not signed, so Windows and macOS warn before running them. `SHA256SUMS` lists their checksums.
+- Songs saved by this version do not open in 0.2.0.
+- Quartets are played by string sections, except for a lone violin: there are no free solo recordings of the viola and cello yet.
+- Humming, MIDI keyboards and sending songs have been tried only with pretend singers, keys and devices. Reports are welcome.
+- An Android app is in the source, but has no download yet. There is no iPhone app.
+- Guitar tab, figured bass, bowings and fingerings are not kept. What a file loses on opening is listed.
+
 ## 0.2.0
 
 The computer app, for Linux, Windows and macOS.

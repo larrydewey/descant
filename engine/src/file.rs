@@ -6,9 +6,10 @@ use std::{
     path::Path,
 };
 
+/// 4 added jumps, percussion, tremolos between two notes and meters for one player.
 /// 3 added the room.
 /// 2 added grace notes, cues, clef changes, endings, pedal, octave lines and more ornaments.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const LIMIT: u64 = 512 << 20;
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Doc {
@@ -52,10 +53,38 @@ pub fn from_bytes(b: &[u8]) -> io::Result<Score> {
             "this file was made by a newer Descant; update to open it",
         ));
     }
-    let d: Doc =
+    let mut d: Doc =
         serde_json::from_str(&text).map_err(|e| bad(format!("this file is damaged: {e}")))?;
+    if h.version < 4 {
+        jumps(&mut d.score);
+    }
     validate(&d.score).map_err(bad)?;
     Ok(d.score)
+}
+/// Jumps used to be plain words, which looked right but did nothing.
+fn jumps(s: &mut Score) {
+    let mut found = vec![];
+    for p in &mut s.parts {
+        for (&t, ms) in &mut p.marks {
+            ms.retain(|m| match m {
+                Mark::Text(x) => match crate::model::Sign::read(x) {
+                    Some(k) => {
+                        found.push((t, k));
+                        false
+                    }
+                    None => true,
+                },
+                _ => true,
+            });
+        }
+        p.marks.retain(|_, m| !m.is_empty());
+    }
+    for (t, k) in found {
+        let v = s.signs.entry(crate::signs::settle(s, k, t)).or_default();
+        if !v.contains(&k) {
+            v.push(k);
+        }
+    }
 }
 /// Reject values that would make later code loop or overflow.
 pub fn validate(s: &Score) -> Result<(), String> {
@@ -115,6 +144,7 @@ pub fn validate(s: &Score) -> Result<(), String> {
                 if e.notes.is_empty()
                     || e.notes.iter().any(|n| bad(&n.pitch))
                     || e.tremolo > 4
+                    || e.pair > 4
                     || e.grace.iter().any(|g| {
                         g.notes.is_empty()
                             || g.notes.iter().any(bad)
@@ -132,6 +162,19 @@ pub fn validate(s: &Score) -> Result<(), String> {
                 return Err(format!("{} has a tuplet that is not valid", p.name));
             }
         }
+    }
+    if s.signs
+        .iter()
+        .any(|(t, v)| !(0..=s.end).contains(t) || v.is_empty())
+    {
+        return Err("a jump is not valid".into());
+    }
+    if s.parts
+        .iter()
+        .flat_map(|p| &p.meters)
+        .any(|(t, m)| *t < 0 || m.num == 0 || m.num > 64 || !m.den.is_power_of_two() || m.den > 64)
+    {
+        return Err("a meter is not valid".into());
     }
     if s.endings
         .iter()

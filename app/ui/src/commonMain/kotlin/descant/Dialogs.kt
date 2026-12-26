@@ -57,6 +57,7 @@ import kotlinx.serialization.builtins.ListSerializer
             }
         }
         Desk.Dialog.Suggest -> Suggest(desk, close)
+        Desk.Dialog.Near -> Near(desk)
         Desk.Dialog.Lost -> Sheet("Opened, with some things left out", close) {
             Say("Descant does not know these signs yet, so they are not in this copy. The original file has not been changed.", size = 16)
             LazyColumn(Modifier.heightIn(max = 360.dp)) { items(desk.lost) { (what, n) -> Say("$n × $what", Modifier.padding(vertical = 3.dp)) } }
@@ -64,7 +65,7 @@ import kotlinx.serialization.builtins.ListSerializer
         }
     }
 }
-@Composable private fun Line(a: String, b: String, right: String = "", on: Boolean = false, go: () -> Unit) {
+@Composable fun Line(a: String, b: String, right: String = "", on: Boolean = false, go: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     val hover by source.collectIsHoveredAsState()
     Row(
@@ -134,6 +135,7 @@ import kotlinx.serialization.builtins.ListSerializer
         Triple("musicxml", "For another music program", "MusicXML: MuseScore, Dorico, Sibelius, Finale"), Triple("mid", "For a keyboard or a studio program", "MIDI"),
         Triple("descant", "A copy with every take in it", "Descant"),
     )) Line(a, b) { close(); desk.export(ext) }
+    Line("Your other computer or phone", "Straight over your own network") { close(); desk.near() }
     if (desk.state.parts.size > 1 && !desk.platform.phone) Line("Pages for every player", "A PDF for each, in a folder you choose") { close(); desk.allParts() }
 }
 @Composable private fun Suggest(desk: Desk, close: () -> Unit) {

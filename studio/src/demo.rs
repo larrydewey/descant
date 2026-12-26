@@ -160,6 +160,7 @@ pub fn song() -> Score {
         vec![Mark::Hairpin {
             grow: true,
             end: 5 * WHOLE + 2 * Q,
+            words: false,
         }],
     );
     p.marks
@@ -169,6 +170,7 @@ pub fn song() -> Score {
         vec![Mark::Hairpin {
             grow: false,
             end: 7 * WHOLE,
+            words: false,
         }],
     );
     p.marks.insert(7 * WHOLE, vec![Mark::Dynamic("p".into())]);
@@ -359,6 +361,7 @@ pub fn symphony(bars: usize) -> Score {
                     vec![Mark::Hairpin {
                         grow: true,
                         end: t + 8 * WHOLE,
+                        words: false,
                     }],
                 );
             }

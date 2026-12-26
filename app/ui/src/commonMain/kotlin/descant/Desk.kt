@@ -46,7 +46,7 @@ class Desk(val core: Core, val platform: Platform, val scope: CoroutineScope, pr
     var wantChord by mutableStateOf(0)
 
     enum class Tab { Sketch, Page }
-    enum class Dialog { New, Search, Players, Proof, Suggest, Share, Keys, Title, Lost }
+    enum class Dialog { New, Search, Players, Proof, Suggest, Share, Keys, Title, Lost, Near }
     var issues by mutableStateOf<List<Issue>>(emptyList())
     var suggestions by mutableStateOf<List<Suggestion>>(emptyList())
     var lost by mutableStateOf<List<Pair<String, Int>>>(emptyList())
@@ -187,8 +187,19 @@ class Desk(val core: Core, val platform: Platform, val scope: CoroutineScope, pr
         } else if (platform.microphone()) run("hum", "on" to true)
         else notice = "Descant needs the microphone to hear you hum" to true
     }
+    /** Let other devices find this one, for as long as the screen for it is open. */
+    fun near() {
+        platform.findable(true)
+        if (run("near", "on" to true, "name" to platform.device) != null) dialog = Dialog.Near else platform.findable(false)
+    }
+    fun farAgain() {
+        run("near", "on" to false, quiet = true)
+        platform.findable(false)
+        dialog = null
+    }
     fun find(what: Dialog) {
         when (what) {
+            Dialog.Near -> near()
             Dialog.Proof -> run("proofread")?.let { issues = json.decodeFromJsonElement(kotlinx.serialization.builtins.ListSerializer(Issue.serializer()), it.answer!!); dialog = what }
             Dialog.Suggest -> run("suggest")?.let { suggestions = json.decodeFromJsonElement(kotlinx.serialization.builtins.ListSerializer(Suggestion.serializer()), it.answer!!); dialog = what }
             else -> dialog = what

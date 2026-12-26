@@ -12,6 +12,8 @@ use std::sync::{
 /// Samples worked out at a time.
 const BLOCK: usize = 64;
 const DEFAULT_TEMPO: u32 = 96;
+/// The channel on which every key is another drum.
+const DRUMS: i32 = 9;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Player {
@@ -19,6 +21,8 @@ pub struct Player {
     pub lane: Option<Lane>,
     pub name: String,
     pub program: u8,
+    /// Plays drums, where every key is an instrument.
+    pub drums: bool,
     pub place: (i16, i16),
 }
 /// A score worked out for playing, in ticks from the start with repeats written out.
@@ -55,6 +59,41 @@ pub fn voice_name(p: &Part, lane: Lane) -> String {
         }
     }
 }
+/// The recorded instrument for a part. Strings as one instrument, as in many MIDI files, become the section that
+/// plays that high or low, and a lone violin is one violin and not twelve.
+fn chosen(s: &Score, p: &Part) -> u8 {
+    match p.program {
+        44 | 45 | 48..=51 if !p.unpitched() => {
+            let notes = p.voices.values().flat_map(|v| v.events.values());
+            let (mut sum, mut n) = (0, 0);
+            for k in notes.flat_map(|e| &e.notes) {
+                sum += k.pitch.midi();
+                n += 1;
+            }
+            match (sum / n.max(1), p.range) {
+                (0, (low, _)) if low < 34 => 43,
+                (0, (low, _)) if low < 46 => 42,
+                (0, (low, _)) if low < 52 => 41,
+                (0, _) => 40,
+                (..=40, _) => 43,
+                (..=54, _) => 42,
+                (..=62, _) => 41,
+                _ => 40,
+            }
+        }
+        40 if p.name.to_lowercase().starts_with("violin")
+            && s.parts
+                .iter()
+                .filter(|q| matches!(q.program, 40 | 41))
+                .count()
+                == 1
+            && !p.name.to_lowercase().starts_with("violins") =>
+        {
+            110
+        }
+        x => x,
+    }
+}
 /// Everyone who plays, and where they stand.
 pub fn players(s: &Score) -> Vec<Player> {
     let mut v: Vec<Player> = vec![];
@@ -64,7 +103,8 @@ pub fn players(s: &Score) -> Vec<Player> {
                 part: p.id,
                 lane,
                 name: lane.map_or(p.name.clone(), |l| voice_name(p, l)),
-                program: p.program,
+                program: chosen(s, p),
+                drums: p.unpitched(),
                 place: (0, 0),
             });
         }
@@ -200,39 +240,45 @@ impl Plan {
     }
 }
 
+fn has(font: &SoundFont, bank: u8, program: u8) -> bool {
+    font.get_presets()
+        .iter()
+        .any(|x| x.get_bank_number() == bank as i32 && x.get_patch_number() == program as i32)
+}
 /// The closest instrument in the bundled sounds.
 fn program(font: &SoundFont, want: u8) -> u8 {
-    let has = |p: u8| {
-        font.get_presets()
-            .iter()
-            .any(|x| x.get_bank_number() == 0 && x.get_patch_number() == p as i32)
-    };
-    if has(want) {
-        return want;
-    }
     let near = match want {
-        0..=7 => 0,
-        8..=11 => 11,
-        12..=15 => 12,
-        16..=23 => 19,
-        24..=25 => 24,
-        26..=31 => 26,
-        32..=39 => 32,
-        40..=51 => 48,
+        1..=3 => 0,
+        5 => 4,
+        7 => 6,
+        8 | 10 => 9,
+        15 => 12,
+        16..=18 | 20 => 19,
+        23 => 21,
+        27..=31 => 26,
+        33..=39 => 32,
         52..=54 | 85 | 91 => 52,
-        55..=63 => 60,
-        64..=67 => 65,
-        68..=71 => 71,
-        72..=79 => 73,
+        59 => 56,
+        55 | 61..=63 => 60,
+        75..=79 => 73,
         88..=95 => 48,
-        104..=107 => 24,
+        104 | 106 | 107 => 24,
+        108 => 12,
         112..=119 => 47,
-        _ => 0,
+        x => x,
     };
-    if has(near) {
-        near
-    } else {
-        0
+    [want, near, 0]
+        .into_iter()
+        .find(|p| has(font, 0, *p))
+        .unwrap_or(0)
+}
+/// The recordings from the second collection are louder than the orchestra's.
+fn trim(program: u8) -> f32 {
+    match program {
+        16..=23 | 64 | 65 | 67 | 69 => 0.42,
+        24..=39 | 52..=54 | 104..=107 => 0.55,
+        0..=7 | 74 => 0.8,
+        _ => 1.0,
     }
 }
 /// One player's instrument and where its sound is coming from.
@@ -244,6 +290,8 @@ pub struct Desk {
     dull: f32,
     low: (f32, f32),
     taps: Vec<(u8, i64)>,
+    drums: bool,
+    trim: f32,
 }
 impl Desk {
     pub fn new(font: &Arc<SoundFont>, rate: u32, p: &Player) -> Result<Desk, String> {
@@ -252,7 +300,15 @@ impl Desk {
         set.maximum_polyphony = 64;
         set.enable_reverb_and_chorus = false;
         let mut synth = Synthesizer::new(font, &set).map_err(|e| e.to_string())?;
-        synth.process_midi_message(0, 0xC0, program(font, p.program) as i32, 0);
+        // One channel for every way of playing, each with its own recordings.
+        let program = program(font, p.program);
+        for ch in 0..16u8 {
+            let bank = if has(font, ch, program) { ch } else { 0 };
+            synth.process_midi_message(ch as i32, 0xB0, 0, bank as i32);
+            synth.process_midi_message(ch as i32, 0xC0, program as i32, 0);
+        }
+        synth.process_midi_message(DRUMS, 0xB0, 0, 0);
+        synth.process_midi_message(DRUMS, 0xC0, 0, 0);
         let mut d = Desk {
             synth,
             left: 0.0,
@@ -261,12 +317,16 @@ impl Desk {
             dull: 1.0,
             low: (0.0, 0.0),
             taps: vec![],
+            drums: p.drums,
+            trim: if p.drums { 1.0 } else { trim(program) },
         };
+        d.even();
         d.place(p.place, 1.0, rate);
         Ok(d)
     }
     /// Further away is quieter, duller and has more of the room in it.
     pub fn place(&mut self, (x, y): (i16, i16), level: f32, rate: u32) {
+        let level = level * self.trim;
         let far = y as f32 / 100.0;
         let gain = level * 1.25 / (1.0 + 2.4 * far * far + 0.5 * far);
         let a = (x as f32 / 100.0 * 0.92 + 1.0) * std::f32::consts::FRAC_PI_4;
@@ -277,8 +337,21 @@ impl Desk {
         self.dull = 1.0 - (-2.0 * std::f32::consts::PI * cut / rate as f32).exp();
     }
     fn send(&mut self, m: [u8; 3]) {
+        let ch = if self.drums {
+            DRUMS
+        } else {
+            (m[0] & 15) as i32
+        };
         self.synth
-            .process_midi_message(0, (m[0] & 0xF0) as i32, m[1] as i32, m[2] as i32);
+            .process_midi_message(ch, (m[0] & 0xF0) as i32, m[1] as i32, m[2] as i32);
+    }
+    /// No swelling, and the pedal up.
+    fn even(&mut self) {
+        for ch in 0..16 {
+            self.synth
+                .process_midi_message(ch, 0xB0, 11, midi::EVEN as i32);
+            self.synth.process_midi_message(ch, 0xB0, 64, 0);
+        }
     }
 }
 
@@ -425,7 +498,7 @@ impl Band {
     fn hush(&mut self) {
         for d in &mut self.desks {
             d.synth.note_off_all(false);
-            d.send([0xB0, 64, 0]);
+            d.even();
             d.taps.clear();
         }
     }
@@ -433,15 +506,17 @@ impl Band {
         self.at = at as f64;
         self.next = self.plan.events.partition_point(|e| e.0 < at);
         self.beat = self.plan.beats.partition_point(|b| b.0 < at);
-        // A pedal already down is still down.
-        for i in 0..self.desks.len() {
-            let down = self.plan.events[..self.next]
-                .iter()
-                .rev()
-                .find(|e| e.2 as usize == i && e.3[0] == 0xB0)
-                .is_some_and(|e| e.3[2] > 0);
-            if down {
-                self.desks[i].send([0xB0, 64, 127]);
+        // A pedal already down is still down, and whoever is half way through a swell is that loud.
+        let mut now = std::collections::BTreeMap::new();
+        for e in self.plan.events[..self.next]
+            .iter()
+            .filter(|e| e.3[0] & 0xF0 == 0xB0)
+        {
+            now.insert((e.2, e.3[0], e.3[1]), e.3[2]);
+        }
+        for ((i, a, b), c) in now {
+            if let Some(d) = self.desks.get_mut(i as usize) {
+                d.send([a, b, c]);
             }
         }
     }
@@ -497,17 +572,17 @@ impl Band {
             }
             Msg::Live(i, m) => {
                 if let Some(d) = self.desks.get_mut(i) {
-                    d.send(m);
+                    d.send([m[0] & 0xF0, m[1], m[2]]);
                 }
             }
             Msg::Tap(i, keys) => {
                 let until = self.now + self.rate as i64 * 45 / 100;
                 if let Some(d) = self.desks.get_mut(i) {
                     for (k, _) in std::mem::take(&mut d.taps) {
-                        d.synth.note_off(0, k as i32);
+                        d.send([0x80, k, 0]);
                     }
                     for k in keys {
-                        d.synth.note_on(0, k as i32, 88);
+                        d.send([0x90, k, 88]);
                         d.taps.push((k, until));
                     }
                 }
@@ -560,12 +635,13 @@ impl Band {
         let mut room = [0.0f32; BLOCK];
         let now = self.now;
         for d in &mut self.desks {
-            d.taps.retain(|&(k, until)| {
-                if now >= until {
-                    d.synth.note_off(0, k as i32);
-                }
-                now < until
-            });
+            let (done, still) = std::mem::take(&mut d.taps)
+                .into_iter()
+                .partition(|t| now >= t.1);
+            d.taps = still;
+            for (k, _) in done {
+                d.send([0x80, k, 0]);
+            }
             let [l, r] = &mut self.buf;
             d.synth.render(l, r);
             for i in 0..BLOCK {
@@ -580,7 +656,7 @@ impl Band {
         }
         let mut peak = 0.0f32;
         // More players share the same loudness, so that a solo and an orchestra both fill the speakers.
-        let level = 6.0 / (self.desks.len().max(1) as f32).sqrt();
+        let level = 14.0 / (self.desks.len().max(1) as f32).sqrt();
         for (i, x) in room.iter().enumerate() {
             let (a, b) = self.echo.run(*x);
             let (phase, hz, vol) = &mut self.ping;

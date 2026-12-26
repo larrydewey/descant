@@ -1,7 +1,7 @@
 //! Common instruments, in score order.
 use crate::model::*;
 
-type Row = (
+pub type Row = (
     &'static str,
     &'static str,
     &'static str,
@@ -128,6 +128,96 @@ pub const ALL: &[Row] = &[
         (79, 108),
     ),
     (
+        "Marimba",
+        "Mar.",
+        "Percussion",
+        12,
+        &[Treble],
+        (0, 0),
+        (45, 96),
+    ),
+    (
+        "Xylophone",
+        "Xyl.",
+        "Percussion",
+        13,
+        &[Treble],
+        (7, 12),
+        (65, 108),
+    ),
+    (
+        "Vibraphone",
+        "Vib.",
+        "Percussion",
+        11,
+        &[Treble],
+        (0, 0),
+        (53, 89),
+    ),
+    (
+        "Tubular Bells",
+        "T. B.",
+        "Percussion",
+        14,
+        &[Treble],
+        (0, 0),
+        (60, 77),
+    ),
+    (
+        "Snare Drum",
+        "S. D.",
+        "Percussion",
+        38,
+        &[Percussion],
+        (0, 0),
+        (0, 127),
+    ),
+    (
+        "Bass Drum",
+        "B. D.",
+        "Percussion",
+        36,
+        &[Percussion],
+        (0, 0),
+        (0, 127),
+    ),
+    (
+        "Cymbals",
+        "Cym.",
+        "Percussion",
+        49,
+        &[Percussion],
+        (0, 0),
+        (0, 127),
+    ),
+    (
+        "Triangle",
+        "Tri.",
+        "Percussion",
+        81,
+        &[Percussion],
+        (0, 0),
+        (0, 127),
+    ),
+    (
+        "Tambourine",
+        "Tamb.",
+        "Percussion",
+        54,
+        &[Percussion],
+        (0, 0),
+        (0, 127),
+    ),
+    (
+        "Drum Set",
+        "Dr.",
+        "Percussion",
+        0,
+        &[Percussion],
+        (0, 0),
+        (0, 127),
+    ),
+    (
         "Harp",
         "Hp.",
         "Keyboard",
@@ -170,10 +260,19 @@ pub const ALL: &[Row] = &[
         (40, 88),
     ),
     (
+        "Violin",
+        "Vln.",
+        "Strings",
+        40,
+        &[Treble],
+        (0, 0),
+        (55, 103),
+    ),
+    (
         "Violin I",
         "Vln. I",
         "Strings",
-        48,
+        40,
         &[Treble],
         (0, 0),
         (55, 103),
@@ -182,13 +281,13 @@ pub const ALL: &[Row] = &[
         "Violin II",
         "Vln. II",
         "Strings",
-        48,
+        40,
         &[Treble],
         (0, 0),
         (55, 98),
     ),
-    ("Viola", "Vla.", "Strings", 48, &[Alto], (0, 0), (48, 88)),
-    ("Cello", "Vc.", "Strings", 48, &[Bass], (0, 0), (36, 81)),
+    ("Viola", "Vla.", "Strings", 41, &[Alto], (0, 0), (48, 88)),
+    ("Cello", "Vc.", "Strings", 42, &[Bass], (0, 0), (36, 81)),
     (
         "Double Bass",
         "D.B.",
@@ -199,6 +298,117 @@ pub const ALL: &[Row] = &[
         (28, 60),
     ),
 ];
+/// What each place on a drum set's staff usually means, as General MIDI keys.
+pub fn drum_at(p: Pitch) -> u8 {
+    match p.dia() {
+        ..=29 => 44,
+        30 => 35,
+        31 => 36,
+        32 => 41,
+        33 => 43,
+        34 => 45,
+        35 => 38,
+        36 => 47,
+        37 => 48,
+        38 => 51,
+        39 => 42,
+        40 => 49,
+        _ => 57,
+    }
+}
+/// Where a General MIDI drum is written on the staff.
+pub fn drum_place(key: u8) -> Pitch {
+    let dia = match key {
+        44 => 29,
+        35 => 30,
+        36 => 31,
+        41 | 66 => 32,
+        43 | 64 | 65 | 77 => 33,
+        45 => 34,
+        37..=40 | 75 | 76 | 102 => 35,
+        47 | 61 | 63 => 36,
+        48 | 50 | 60 | 62 => 37,
+        51 | 53 | 59 | 56 => 38,
+        42 | 46 | 54 | 69 | 70 | 80 | 81 | 83 => 39,
+        49 | 52 | 55 => 40,
+        57 => 41,
+        _ => 35,
+    };
+    Pitch::new((dia % 7) as u8, 0, (dia / 7) as i8)
+}
+const DRUMS: &[(u8, &str)] = &[
+    (36, "Bass Drum"),
+    (35, "Acoustic Bass Drum"),
+    (38, "Snare Drum"),
+    (40, "Electric Snare"),
+    (37, "Side Stick"),
+    (41, "Low Floor Tom"),
+    (43, "High Floor Tom"),
+    (45, "Low Tom"),
+    (47, "Low-Mid Tom"),
+    (48, "Hi-Mid Tom"),
+    (50, "High Tom"),
+    (42, "Closed Hi-Hat"),
+    (44, "Pedal Hi-Hat"),
+    (46, "Open Hi-Hat"),
+    (49, "Crash Cymbal 1"),
+    (57, "Crash Cymbal 2"),
+    (51, "Ride Cymbal 1"),
+    (59, "Ride Cymbal 2"),
+    (52, "Tam-tam"),
+    (54, "Tambourine"),
+    (56, "Cowbell"),
+    (60, "Hi Bongo"),
+    (61, "Low Bongo"),
+    (62, "Mute Hi Conga"),
+    (63, "Open Hi Conga"),
+    (64, "Low Conga"),
+    (75, "Claves"),
+    (76, "Hi Wood Block"),
+    (77, "Low Wood Block"),
+    (80, "Mute Triangle"),
+    (81, "Triangle"),
+    (83, "Sleigh Bells"),
+];
+pub fn drum_name(key: u8) -> &'static str {
+    DRUMS.iter().find(|d| d.0 == key).map_or("Drum", |d| d.1)
+}
+pub fn drum_named(name: &str) -> Option<u8> {
+    let n = name.to_lowercase();
+    if let Some(d) = DRUMS.iter().find(|d| d.1.eq_ignore_ascii_case(&n)) {
+        return Some(d.0);
+    }
+    [
+        ("hi-hat", 42),
+        ("hi hat", 42),
+        ("ride", 51),
+        ("crash", 49),
+        ("cymbal", 49),
+        ("snare", 38),
+        ("side drum", 38),
+        ("bass drum", 36),
+        ("kick", 36),
+        ("tam-tam", 52),
+        ("gong", 52),
+        ("triangle", 81),
+        ("tambourine", 54),
+        ("wood", 76),
+        ("clave", 75),
+        ("cowbell", 56),
+        ("sleigh", 83),
+        ("tom", 45),
+    ]
+    .iter()
+    .find(|x| n.contains(x.0))
+    .map(|x| x.1)
+}
+/// Cymbals and other metal are written with a cross for a head.
+pub fn drum_cross(key: u8) -> bool {
+    matches!(
+        key,
+        37 | 42 | 44 | 46 | 49 | 51..=53 | 55 | 57 | 59 | 54 | 80 | 81
+    )
+}
 pub fn make(id: u32, name: &str) -> Option<Part> {
     let r = ALL.iter().find(|r| r.0.eq_ignore_ascii_case(name))?;
     Some(Part {
@@ -216,5 +426,6 @@ pub fn make(id: u32, name: &str) -> Option<Part> {
         voices: Default::default(),
         marks: Default::default(),
         clef_changes: Default::default(),
+        meters: Default::default(),
     })
 }

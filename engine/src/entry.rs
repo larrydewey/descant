@@ -202,6 +202,7 @@ pub fn parse_timed(src: &str, key: i8, near: Pitch) -> Result<(Voice, T), EntryE
                         return err(at, "that note is already in the chord");
                     }
                     e.notes.push(Note {
+                        drum: 0,
                         pitch: p,
                         tie: false,
                     });

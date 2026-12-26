@@ -106,6 +106,7 @@ fn everything(
         p.clef_changes = keyed(&p.clef_changes, start);
         p.clef_changes.remove(&0);
     }
+    n.signs = keyed(&s.signs, start);
     n.odd_bars = keyed(&s.odd_bars, start);
     n.chords = keyed(&s.chords, start);
     n.rehearsal = keyed(&s.rehearsal, start);
@@ -136,6 +137,21 @@ pub fn insert(s: &Score, at: T, n: u32) -> Score {
     o.meters = keyed(&s.meters, held);
     o.keys = keyed(&s.keys, held);
     o.tempos = keyed(&s.tempos, held);
+    for (p, old) in o.parts.iter_mut().zip(&s.parts) {
+        p.meters = keyed(&old.meters, held);
+    }
+    // Signs that close the music before stay with it.
+    o.signs = BTreeMap::new();
+    for (&t, v) in &s.signs {
+        for &x in v {
+            let to = if t > at || (t == at && x.at_start()) {
+                t + len
+            } else {
+                t
+            };
+            o.signs.entry(to).or_default().push(x);
+        }
+    }
     if at == 0 {
         o.pickup = 0;
         if s.pickup > 0 {
@@ -202,6 +218,7 @@ pub fn delete(s: &Score, a: T, b: T) -> Score {
         o.takes.clear();
         o.barlines.clear();
         o.endings.clear();
+        o.signs.clear();
         o.rehearsal.clear();
         return o;
     }
@@ -225,6 +242,32 @@ pub fn delete(s: &Score, a: T, b: T) -> Score {
         }
     });
     o.barlines.retain(|t, _| *t <= o.end);
+    o.signs = BTreeMap::new();
+    for (&t, v) in &s.signs {
+        for &x in v {
+            // Those at the edges stay if the bar they belong to does.
+            let to = match x.at_start() {
+                true if t < a => t,
+                true if t >= b => t - len,
+                false if t <= a && t > 0 => t,
+                false if t > b => t - len,
+                _ => continue,
+            };
+            let list = o.signs.entry(to).or_default();
+            if !list.contains(&x) {
+                list.push(x);
+            }
+        }
+    }
+    for (p, old) in o.parts.iter_mut().zip(&s.parts) {
+        p.meters = keyed(&old.meters, start);
+        let last = old.meters.range(..=b).next_back();
+        if let Some((&t, m)) = last.filter(|x| *x.0 > a && *x.0 < b && b < s.end) {
+            if s.meters.range(t + 1..=b).next().is_none() {
+                p.meters.insert(a, m.clone());
+            }
+        }
+    }
     // What was in force after the gap still is.
     macro_rules! keep {
         ($m:ident, $at:expr) => {

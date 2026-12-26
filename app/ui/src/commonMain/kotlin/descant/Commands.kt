@@ -15,6 +15,17 @@ val minorNames = listOf("A♭", "E♭", "B♭", "F", "C", "G", "D", "A", "E", "B
 fun keyName(k: Int) = "${keyNames[k + 7]} major, ${minorNames[k + 7]} minor"
 val clefs = listOf("Treble" to "Treble clef", "Bass" to "Bass clef", "Alto" to "Alto clef", "Tenor" to "Tenor clef", "Treble8" to "Treble clef, octave lower", "Treble8Up" to "Treble clef, octave higher", "Bass8" to "Bass clef, octave lower")
 
+val jumps = listOf(
+    "Segno" to "the sign to go back to", "Coda" to "where the ending begins", "To Coda" to "leave from here for the ending", "Fine" to "the end, after going back",
+    "D.C." to "back to the start", "D.C. al Fine" to "back to the start, then until Fine", "D.C. al Coda" to "back to the start, then the coda",
+    "D.S." to "back to the sign", "D.S. al Fine" to "back to the sign, then until Fine", "D.S. al Coda" to "back to the sign, then the coda",
+)
+/** The instruments of a drum set, and some that stand beside it. */
+val pads = listOf(
+    36 to "Bass drum", 38 to "Snare", 42 to "Hi-hat", 46 to "Open hi-hat", 44 to "Hi-hat foot", 51 to "Ride", 49 to "Crash", 37 to "Side stick",
+    50 to "High tom", 47 to "Middle tom", 45 to "Low tom", 43 to "Floor tom", 53 to "Ride bell", 54 to "Tambourine", 56 to "Cowbell", 81 to "Triangle",
+)
+
 val commands: List<Command> = buildList {
     add(Command("Play or stop", "Space", "listen hear") { togglePlay() })
     add(Command("Play from the start", "Shift Space", "beginning") { run("play", "from_start" to true) })
@@ -55,10 +66,13 @@ val commands: List<Command> = buildList {
     add(art("Break", "Caesura", "caesura railroad tracks"))
     add(simple("Grace note", "grace", "", "small ornament acciaccatura"))
     for (n in 1..3) add(Command("Tremolo, $n ${if (n == 1) "stroke" else "strokes"}", "", "shake repeat") { run("tremolo", "n" to n) })
+    for (n in 1..3) add(Command("Tremolo with the next note, $n ${if (n == 1) "stroke" else "strokes"}", "", "back and forth shake two notes") { run("pair", "n" to n) })
     for ((d, n) in dynamics.zip(listOf("Softest", "Very soft", "Soft", "Medium soft", "Medium loud", "Loud", "Very loud", "Loudest", "Sudden accent", "Loud then soft")))
         add(Command("$n ($d)", "", "dynamic volume") { run("dynamic", "text" to d) })
     add(Command("Get louder", "<", "crescendo hairpin") { run("hairpin", "grow" to true) })
     add(Command("Get softer", ">", "decrescendo diminuendo hairpin") { run("hairpin", "grow" to false) })
+    add(Command("Get louder, in words (cresc.)", "", "crescendo dashes") { run("hairpin", "grow" to true, "words" to true) })
+    add(Command("Get softer, in words (dim.)", "", "diminuendo dashes") { run("hairpin", "grow" to false, "words" to true) })
     add(simple("Pedal", "pedal", "", "piano sustain"))
     add(Command("Octave higher (8va)", "", "line") { run("octave", "shift" to 1) })
     add(Command("Octave lower (8vb)", "", "line") { run("octave", "shift" to -1) })
@@ -74,6 +88,12 @@ val commands: List<Command> = buildList {
     for (k in -7..7) add(Command("Key: ${keyName(k)}", "", "signature sharps flats") { run("key", "fifths" to k) })
     for ((n, d) in listOf(4 to 4, 3 to 4, 2 to 4, 2 to 2, 6 to 8, 9 to 8, 12 to 8, 3 to 8, 5 to 4, 7 to 8, 5 to 8, 6 to 4, 3 to 2))
         add(Command("Meter: $n/$d", "", "time signature beats") { run("meter", "num" to n, "den" to d) })
+    for ((n, d) in listOf(4 to 4, 3 to 4, 2 to 4, 2 to 2, 6 to 8, 9 to 8, 12 to 8))
+        add(Command("Meter for this instrument only: $n/$d", "", "time signature own different polymeter") { run("meter", "num" to n, "den" to d, "own" to true) })
+    add(Command("Meter of the others again", "", "time signature own remove") { run("meter", "num" to 0, "den" to 0, "own" to true) })
+    for ((sign, about) in jumps) add(Command("$sign: $about", "", "jump go back repeat sign") { run("jump", "text" to sign) })
+    add(Command("Remove the jumps at these bars", "", "segno coda fine ds dc") { run("jump", "text" to "") })
+    for ((k, n) in pads) add(Command("Strike: $n", "", "drum percussion") { run("drum", "key" to k) })
     for ((id, n) in clefs) add(Command(n, "", "change") { run("clef", "name" to id) })
     add(Command("Repeat these bars", "", "repeat sign barline") { run("barline", "kind" to "repeat") })
     add(Command("Double barline", "", "section") { run("barline", "kind" to "double") })
@@ -95,6 +115,7 @@ val commands: List<Command> = buildList {
     add(Command("Save as MIDI", "", "export share") { export("mid") })
     add(Command("Save a recording (WAV)", "", "export audio sound share") { export("wav") })
     add(Command("Save a copy", "", "export descant file backup") { export("descant") })
+    add(Command("Send songs to another device", "", "transfer share phone computer wifi") { near() })
     add(Command("Sketch", "Ctrl 1", "view ribbon write") { show(Desk.Tab.Sketch) })
     add(Command("Page and room", "Ctrl 2", "view print layout mixer players sound") { show(Desk.Tab.Page) })
     add(Command("Make everything larger", "Ctrl +", "zoom bigger text size") { resize(1) })
