@@ -113,11 +113,14 @@ private typealias TextOverflow = androidx.compose.ui.text.style.TextOverflow
 private fun Modifier.selectable(source: MutableInteractionSource, on: Boolean, enabled: Boolean, click: () -> Unit) =
     clickable(source, null, enabled, role = Role.Button, onClick = click).semantics { this.selected = on; stateDescription = if (on) "on" else "off" }
 
+/** The size of a sign button: smaller where there is less room. */
+val LocalKey = compositionLocalOf { 42.dp }
+
 /** A square button holding a drawing. Its name shows when the pointer rests on it. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun Key(
     name: String, onClick: () -> Unit, modifier: Modifier = Modifier, on: Boolean = false, enabled: Boolean = true,
-    shortcut: String? = null, width: Dp = 42.dp, height: Dp = 42.dp, ground: Color = Color.White, content: @Composable BoxScope.(Color) -> Unit,
+    shortcut: String? = null, width: Dp = LocalKey.current, height: Dp = LocalKey.current, ground: Color = Color.White, content: @Composable BoxScope.(Color) -> Unit,
 ) {
     val shape = RoundedCornerShape(9.dp)
     val source = remember { MutableInteractionSource() }

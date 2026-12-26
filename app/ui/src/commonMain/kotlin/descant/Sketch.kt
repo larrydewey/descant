@@ -41,7 +41,7 @@ import kotlin.math.roundToInt
 }
 
 /** A note as it is written, for buttons. */
-@Composable fun NoteIcon(symbols: Symbols, base: Int, color: Color, modifier: Modifier = Modifier.size(26.dp, 34.dp)) = Canvas(modifier) {
+@Composable fun NoteIcon(symbols: Symbols, base: Int, color: Color, modifier: Modifier = Modifier.size(26.dp, 32.dp)) = Canvas(modifier) {
     val k = size.height / 48f
     translate(size.width / 2 - 6f * k, size.height * if (base == 1) 0.5f else 0.86f) {
         scale(k, k, Offset.Zero) {
@@ -64,7 +64,7 @@ import kotlin.math.roundToInt
     Column(Modifier.fillMaxSize()) {
         Ribbon(desk, pen, Modifier.fillMaxWidth().weight(1f))
         Row(Modifier.fillMaxWidth().height(below)) {
-            Beside(desk, Modifier.weight(1f).fillMaxHeight())
+            CompositionLocalProvider(LocalKey provides if (this@BoxWithConstraints.maxWidth < 1380.dp) 36.dp else 42.dp) { Beside(desk, Modifier.weight(1f).fillMaxHeight()) }
             Takes(desk, pen, Modifier.weight(1f).fillMaxHeight())
         }
     }
@@ -119,7 +119,7 @@ import kotlin.math.roundToInt
 }
 @OptIn(ExperimentalLayoutApi::class)
 @Composable private fun Group(content: @Composable FlowRowScope.() -> Unit) =
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp), content = content)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
 /** The written length: 4 for a quarter note, how many dots, and whether it is in a triplet. */
 private fun shape(d: Long): Triple<Int, Int, Boolean>? {
     for ((b, _) in lengths) {

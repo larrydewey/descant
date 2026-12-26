@@ -162,6 +162,13 @@ class AppTest {
         onNodeWithText("Untitled").assertExists()
     }
 
+    @Test fun fits_a_laptop() = app(1200, 732) { desk ->
+        runBlocking { desk.opened(desk.slow("Opening", "sample", "name" to "song")) }
+        shot("laptop")
+        onNodeWithContentDescription("Words for this note").assertIsDisplayed()
+        onNodeWithText("Find anything").assertIsDisplayed()
+    }
+
     @Test fun players_come_and_go() = app { desk ->
         onNodeWithText("Choose players, key and meter").performClick()
         step(this)
@@ -220,6 +227,23 @@ class AppTest {
         val page = ms { Native.picture("page") }
         println("TIMES bars ${desk.state.bars}: note $note ms, ribbon $draw ms, ${bytes.size / 1000} kB read in $read ms, pages $page ms")
         assertTrue(note + draw + read < 2000)
+    }
+
+    /** Needs a microphone that hears DESCANT_TUNE when it is played: C, E, G, G, A, C, in quarters and eighths at 96. */
+    @Test fun writes_down_a_hummed_tune() = app { desk ->
+        val tune = System.getenv("DESCANT_TUNE") ?: return@app
+        runBlocking { desk.slow("", "new", "title" to "", "instruments" to listOf("Voice"), "bars" to 4).also { desk.opened(it) } }
+        step(this)
+        onNodeWithText("Hum it").performClick()
+        step(this)
+        assertTrue(desk.state.humming, "${desk.notice}")
+        ProcessBuilder("paplay", tune).start().waitFor()
+        onNodeWithText("Done humming").performClick()
+        step(this, 60)
+        shot("hummed")
+        desk.run("move", "by" to -1, "unit" to "end")
+        val heard = List(6) { desk.state.note?.let { n -> n.names.single() + " " + length(n.dur) }.also { desk.run("move", "by" to 1) } }
+        assertEquals(listOf("C4 quarter note", "E4 quarter note", "G4 quarter note", "G4 eighth note", "A4 eighth note", "C5 half note"), heard)
     }
 
     /** Only where there is a sound file and somewhere to play it. */
