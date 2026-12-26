@@ -214,7 +214,7 @@ fun length(d: Long): String {
 @Composable fun Modifier.scoreInput(desk: Desk, view: String, page: Int, k: Float, place: (Offset) -> Offset): Modifier {
     val toPlace by rememberUpdatedState(place)
     val scale by rememberUpdatedState(k)
-    val focus = LocalFocusManager.current
+    val music = LocalTyping.current.music
     return pointerInput(desk, view, page) {
         var last = 0L
         var where = Offset.Zero
@@ -229,7 +229,7 @@ fun length(d: Long): String {
             where = d.position
             var hit = ""
             fun click() {
-                focus.clearFocus()
+                music.requestFocus()
                 val r = desk.run("click", "view" to view, "page" to page, "x" to p.x, "y" to p.y, "extend" to extend, "write" to twice, quiet = true)
                 hit = (r?.answer as? kotlinx.serialization.json.JsonObject)?.get("hit")?.toString()?.trim('"') ?: ""
             }

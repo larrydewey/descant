@@ -36,6 +36,8 @@ val templates = listOf(
     suspend fun look() { songs = desk.slow("Looking for songs", "songs")?.answer?.let { json.decodeFromJsonElement(ListSerializer(Song.serializer()), it) }.orEmpty() }
     LaunchedEffect(desk.open) { if (!desk.open) look() }
     val small = desk.platform.phone
+    // Lists are given plain values: a list that watches for changes by itself can miss one.
+    val shown = songs
     LazyColumn(Modifier.fillMaxSize().background(Ink.ground), contentPadding = PaddingValues(if (small) 20.dp else 56.dp, if (small) 28.dp else 44.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         item {
             Column(Modifier.widthIn(max = 1080.dp).fillMaxWidth(), Arrangement.spacedBy(14.dp)) {
@@ -51,7 +53,7 @@ val templates = listOf(
                 }
                 Spacer(Modifier.height(22.dp))
                 Heading("Your songs", size = 26)
-                if (songs?.isEmpty() == true) {
+                if (shown?.isEmpty() == true) {
                     Say("Nothing here yet. Songs save themselves as you write. To see what a finished score looks like, open an example:", color = Ink.soft, size = 16)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for ((id, n) in listOf("song" to "A song", "hymn" to "A hymn", "orchestra" to "An orchestra")) Pill(n, { scope.launch { desk.opened(desk.slow("Opening", "sample", "name" to id)) } })
@@ -59,7 +61,7 @@ val templates = listOf(
                 }
             }
         }
-        items(songs.orEmpty(), key = { it.path }) { s ->
+        items(shown.orEmpty(), key = { it.path }) { s ->
             val source = remember { MutableInteractionSource() }
             val hover by source.collectIsHoveredAsState()
             Row(

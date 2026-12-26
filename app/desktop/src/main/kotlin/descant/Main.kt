@@ -90,8 +90,13 @@ fun main(args: Array<String>) {
         val scope = rememberCoroutineScope()
         val computer = remember { Computer() }
         val desk = remember { Desk(Native, computer, scope).also { d -> args.firstOrNull()?.let { d.openFile(File(it).absolutePath) } } }
+        var warned by remember { mutableStateOf(false) }
         Window(
-            onCloseRequest = { runBlocking { desk.saveNow() }; exitApplication() },
+            onCloseRequest = {
+                runBlocking { desk.saveNow() }
+                // If the song cannot be saved, say why instead of losing it. Closing again closes.
+                if (!desk.state.dirty || warned) exitApplication() else warned = true
+            },
             state = rememberWindowState(size = remember { roomy(computer.scale) }, position = WindowPosition(Alignment.Center)),
             icon = painterResource("icon.png"),
             title = if (desk.open) "${desk.state.title.ifBlank { "Untitled" }} - Descant" else "Descant",

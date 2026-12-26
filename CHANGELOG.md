@@ -1,5 +1,24 @@
 # Changes
 
+## 0.2.0
+
+The computer app, for Linux, Windows and macOS.
+
+- **Sketch**: an endless line of music. Letters write notes, numbers set lengths, arrows move them; the mouse works for everything too. The options for whatever is selected sit beside it, and one search box finds every command by its plain name.
+- **Takes**: several versions of the same bars, side by side, to hear and choose between
+- **Page and room**: printed pages, and players you drag around a living room, concert hall, chapel or cathedral
+- **Sound**: 37 instruments, a metronome, speed from 40 to 160 percent, and any player brought out in front
+- **Hum it**, or play a MIDI keyboard, step by step or in time
+- Words, chords, chord suggestions you approve, and proofreading
+- Saves as you write. Shares PDF, parts, MusicXML, MIDI and recordings.
+
+**Before you start**
+
+- The downloads are not signed, so Windows and macOS warn before running them. `SHA256SUMS` lists their checksums.
+- Humming, MIDI keyboards and other sound cards have been tried only on test signals. Reports are welcome.
+- There is no phone app yet.
+- MIDI files can be written but not opened, and "D.S." and "D.C." print but do not play.
+
 ## 0.1.0
 
 First pre-release: the music engine and its command-line tool. There is no app with a screen yet, and nothing plays sound; MIDI export works.

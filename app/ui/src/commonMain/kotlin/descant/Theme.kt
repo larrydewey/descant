@@ -139,7 +139,11 @@ private fun Modifier.selectable(source: MutableInteractionSource, on: Boolean, e
 }
 
 /** Counts the text boxes being typed in, so that letters go there and not into the music. */
-class Typing { var boxes by mutableStateOf(0) }
+class Typing {
+    var boxes by mutableStateOf(0)
+    /** Where keys go when they are meant for the music. */
+    val music = FocusRequester()
+}
 val LocalTyping = staticCompositionLocalOf { Typing() }
 
 @Composable fun Field(

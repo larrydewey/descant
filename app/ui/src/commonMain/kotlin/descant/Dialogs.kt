@@ -163,16 +163,17 @@ import kotlinx.serialization.builtins.ListSerializer
 @Composable private fun Players(desk: Desk, close: () -> Unit) {
     val all = instruments(desk)
     Sheet("Instruments", close, 860.dp) {
+        val parts = desk.state.parts
         Row(Modifier.height(460.dp), Arrangement.spacedBy(24.dp)) {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(desk.state.parts, key = { it.id }) { p ->
+                items(parts, key = { it.id }) { p ->
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color.White).padding(6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
                         var name by remember(p.name) { mutableStateOf(p.name) }
                         fun done() { if (name.isNotBlank() && name != p.name) desk.run("rename_part", "part" to p.id, "name" to name, "short" to if (p.short.isBlank()) "" else name.split(' ').joinToString(" ") { if (it.length > 5) it.take(3) + "." else it }) }
                         Field(name, { name = it }, Modifier.weight(1f), "Name", "Name of this instrument", onDone = ::done, onFocus = { if (!it) done() })
                         Key("Move ${p.name} up", { desk.run("move_part", "part" to p.id, "by" to -1) }, width = 32.dp) { Arrow(it, -1) }
                         Key("Move ${p.name} down", { desk.run("move_part", "part" to p.id, "by" to 1) }, width = 32.dp) { Arrow(it, 1) }
-                        Key("Remove ${p.name}", { desk.run("drop_part", "part" to p.id) }, enabled = desk.state.parts.size > 1, width = 32.dp) { Cross(it) }
+                        Key("Remove ${p.name}", { desk.run("drop_part", "part" to p.id) }, enabled = parts.size > 1, width = 32.dp) { Cross(it) }
                     }
                 }
             }
@@ -217,10 +218,11 @@ val meters = listOf(4 to 4, 3 to 4, 2 to 4, 2 to 2, 6 to 8, 9 to 8, 12 to 8, 5 t
             Field(tempo, { tempo = it.filter(Char::isDigit).take(3) }, label = "Quarter notes a minute", width = 72.dp, numbers = true)
             Say("beats a minute", color = Ink.soft)
         }
+        val picked = chosen.toList()
         Row(Modifier.height(330.dp), Arrangement.spacedBy(24.dp)) {
             LazyColumn(Modifier.weight(0.8f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 item { Say("Players", weight = FontWeight.SemiBold, size = 17) }
-                itemsIndexed(chosen) { i, n ->
+                itemsIndexed(picked) { i, n ->
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(Color.White).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Say(n, Modifier.weight(1f), weight = FontWeight.Medium)
                         Key("Remove $n", { chosen.removeAt(i) }, width = 36.dp, height = 38.dp) { Cross(it) }

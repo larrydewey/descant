@@ -183,7 +183,8 @@ private fun shape(d: Long): Triple<Int, Int, Boolean>? {
     val s = desk.state
     var verse by remember { mutableStateOf(1) }
     val here = s.note?.lyrics?.firstOrNull { it.verse == verse }
-    var text by remember(s.on, s.caret.part, s.caret.staff, s.caret.voice, verse, here) { mutableStateOf(here?.let { it.text + if (it.hyphen) "-" else "" } ?: "") }
+    val written = here?.let { it.text + if (it.hyphen) "-" else "" } ?: ""
+    var text by remember(s.on, s.caret.part, s.caret.staff, s.caret.voice, verse, here) { mutableStateOf(written) }
     val focus = remember { FocusRequester() }
     val manager = LocalFocusManager.current
     LaunchedEffect(desk.wantWords) {
@@ -212,7 +213,7 @@ private fun shape(d: Long): Triple<Int, Int, Boolean>? {
                 else text = t.trimStart()
             },
             hint = if (s.note == null) "Select a note first" else "Type, space for the next note", label = "Words for this note",
-            modifier = Modifier.fillMaxWidth(), focus = focus, onDone = { put(0); manager.clearFocus() }, onFocus = { if (!it && s.note != null) put(0) },
+            modifier = Modifier.fillMaxWidth(), focus = focus, onDone = { put(0); manager.clearFocus() }, onFocus = { if (!it && s.note != null && text.trim() != written) put(0) },
             onKey = { e ->
                 if (e.type != KeyEventType.KeyDown) false
                 else if (e.key == Key.Backspace && text.isEmpty()) { desk.run("lyric", "verse" to verse, "text" to "", "go" to -1); true }
@@ -249,30 +250,24 @@ private fun shape(d: Long): Triple<Int, Int, Boolean>? {
     val s = desk.state
     val set = s.takes.firstOrNull { it.id == s.focus }
     Column(modifier.background(if (set == null) Ink.ground else Ink.panel)) {
-        if (set == null) {
-            Column(Modifier.padding(start = 24.dp, end = 32.dp, top = 18.dp), Arrangement.spacedBy(10.dp)) {
-                Heading("Not sure about these bars?", size = 24)
-                Say("Try another version of them. What is there now is kept as take A, and you can switch between takes at any time.", size = 16, color = Color(0xFF35444F))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Pill("Try another version", { desk.run("new_take") }, filled = true) }
-                Spacer(Modifier.height(2.dp))
-                TypedBox(desk, "Or type a version")
-            }
-            return@Column
-        }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        if (set == null) Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 32.dp, top = 18.dp), Arrangement.spacedBy(10.dp)) {
+            Heading("Not sure about these bars?", size = 24)
+            Say("Try another version of them. What is there now is kept as take A, and you can switch between takes at any time.", size = 16, color = Color(0xFF35444F))
+            Say("Type a version below as letters and lengths, or copy these bars and change them.", size = 16, color = Color(0xFF35444F))
+        } else Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             set.names.forEachIndexed { i, name -> TakeRow(desk, pen, set, i, name) }
         }
-        Row(Modifier.fillMaxWidth().padding(14.dp, 10.dp), Arrangement.spacedBy(8.dp), Alignment.Bottom) {
-            TypedBox(desk, null, Modifier.weight(1f))
-            Pill("Another take", { desk.run("new_take") }, filled = true)
-            Pill("Keep only ${set.names[set.active]}", { desk.run("keep_take", "id" to set.id) })
+        // One box for both, so that typing goes on while the first letters make a take.
+        Row(Modifier.fillMaxWidth().padding(if (set == null) 24.dp else 14.dp, 10.dp), Arrangement.spacedBy(8.dp), Alignment.Bottom) {
+            TypedBox(desk, Modifier.weight(1f))
+            Pill(if (set == null) "Copy these bars" else "Another take", { desk.run("new_take") }, filled = true)
+            if (set != null) Pill("Keep only ${set.names[set.active]}", { desk.run("keep_take", "id" to set.id) })
         }
     }
 }
-@Composable fun TypedBox(desk: Desk, label: String?, modifier: Modifier = Modifier) {
+@Composable fun TypedBox(desk: Desk, modifier: Modifier = Modifier) {
     val manager = LocalFocusManager.current
     Column(modifier, Arrangement.spacedBy(4.dp)) {
-        if (label != null) Say(label, size = 14, weight = FontWeight.SemiBold)
         Field(
             desk.typed, { desk.typed = it; desk.run("typed", "text" to it, quiet = it.isNotBlank() && !it.endsWith(" ")) },
             Modifier.fillMaxWidth(), "e8 d8 e4 d8 b8 a4", "Type a version as letters", 17,

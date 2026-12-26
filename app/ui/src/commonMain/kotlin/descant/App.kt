@@ -24,7 +24,7 @@ import kotlin.math.roundToInt
     val usual = LocalDensity.current
     CompositionLocalProvider(LocalTyping provides typing, LocalDensity provides Density(usual.density * desk.platform.scale * desk.size, usual.fontScale)) {
         val pen = rememberPen(desk.symbols)
-        val focus = remember { FocusRequester() }
+        val focus = typing.music
         LaunchedEffect(Unit) {
             while (true) {
                 desk.poll()
@@ -63,21 +63,22 @@ import kotlin.math.roundToInt
                 drawLine(c, androidx.compose.ui.geometry.Offset(size.width * 0.7f, size.height), androidx.compose.ui.geometry.Offset(size.width * 0.2f, size.height / 2), w, StrokeCap.Round)
             }
         }
-        Say(
-            s.title.ifBlank { "Untitled" },
-            Modifier.weight(1f, fill = false).clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Change the title") { desk.dialog = Desk.Dialog.Title }.padding(6.dp, 4.dp),
-            25, weight = FontWeight.Bold, lines = 1,
-        )
-        Spacer(Modifier.width(10.dp))
-        for ((t, name) in listOf(Desk.Tab.Sketch to "Sketch", Desk.Tab.Page to "Page and room")) {
-            val on = desk.tab == t
-            Text(
-                name, Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Tab) { desk.show(t) }.padding(8.dp, 8.dp).semantics { selected = on }
-                    .then(if (on) Modifier.drawBehind { drawRect(Ink.ink, androidx.compose.ui.geometry.Offset(0f, size.height + 3 * density), androidx.compose.ui.geometry.Size(size.width, 3 * density)) } else Modifier),
-                fontSize = 17.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, color = if (on) Ink.ink else Ink.soft,
+        Row(Modifier.weight(1f), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            Say(
+                s.title.ifBlank { "Untitled" },
+                Modifier.weight(1f, fill = false).clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Change the title") { desk.dialog = Desk.Dialog.Title }.padding(6.dp, 4.dp),
+                25, weight = FontWeight.Bold, lines = 1,
             )
+            Spacer(Modifier.width(10.dp))
+            for ((t, name) in listOf(Desk.Tab.Sketch to "Sketch", Desk.Tab.Page to "Page and room")) {
+                val on = desk.tab == t
+                Text(
+                    name, Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Tab) { desk.show(t) }.padding(8.dp, 8.dp).semantics { selected = on }
+                        .then(if (on) Modifier.drawBehind { drawRect(Ink.ink, androidx.compose.ui.geometry.Offset(0f, size.height + 3 * density), androidx.compose.ui.geometry.Size(size.width, 3 * density)) } else Modifier),
+                    fontSize = 17.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, color = if (on) Ink.ink else Ink.soft,
+                )
+            }
         }
-        Spacer(Modifier.weight(0.001f))
         if (!narrow) Say(if (s.dirty) "Saving…" else "Saved", color = Ink.soft, lines = 1)
         Key("Undo ${s.undo?.lowercase() ?: ""}".trim(), { desk.run("undo") }, enabled = s.undo != null, shortcut = "Ctrl Z", ground = Color.Transparent) { Turn(it, false) }
         Key("Redo ${s.redo?.lowercase() ?: ""}".trim(), { desk.run("redo") }, enabled = s.redo != null, shortcut = "Ctrl Shift Z", ground = Color.Transparent) { Turn(it, true) }

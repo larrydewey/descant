@@ -30,13 +30,12 @@ class AppTest {
     private val bench = Bench(folder.path)
 
     private fun app(w: Int = 1440, h: Int = 960, body: ComposeUiTest.(Desk) -> Unit) = runDesktopComposeUiTest(w, h) {
-        val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
         lateinit var desk: Desk
         mainClock.autoAdvance = false
-        setContent { desk = androidx.compose.runtime.remember { Desk(Native, bench, scope) }; App(desk) }
+        setContent { val scope = androidx.compose.runtime.rememberCoroutineScope(); desk = androidx.compose.runtime.remember { Desk(Native, bench, scope) }; App(desk) }
         fun settle() = step(this)
         settle()
-        try { body(desk) } finally { scope.cancel() }
+        body(desk)
     }
     private fun step(t: ComposeUiTest, n: Int = 25) = repeat(n) { t.mainClock.advanceTimeBy(32); Thread.sleep(12) }
     private fun ComposeUiTest.shot(name: String) {
@@ -98,6 +97,93 @@ class AppTest {
             assertEquals(t.players.size, desk.state.parts.size, t.name)
         }
         assertTrue(commands.map { it.name }.toSet().size == commands.size)
+    }
+
+    @Test fun words_mouse_and_takes() = app { desk ->
+        runBlocking { desk.slow("", "new", "title" to "", "instruments" to listOf("Voice"), "bars" to 4).also { desk.opened(it) } }
+        step(this)
+        type(desk, listOf(Key.C, Key.D, Key.E, Key.F, Key.G, Key.F, Key.E, Key.D))
+        type(desk, listOf(Key.MoveHome))
+        type(desk, listOf(Key.L))
+        val words = onNodeWithContentDescription("Words for this note")
+        for (w in listOf("One ", "lit-", "tle ", "song ")) { words.performTextInput(w); step(this, 4) }
+        desk.run("goto", "t" to 10080)
+        assertEquals(listOf("lit" to true), desk.state.note!!.lyrics.map { it.text to it.hyphen })
+        desk.run("goto", "t" to 30240)
+        assertEquals("song", desk.state.note!!.lyrics.single().text)
+        // Leaving the box changes nothing that was not typed.
+        val before = desk.state.rev
+        type(desk, listOf(Key.Escape))
+        step(this)
+        assertEquals(before, desk.state.rev)
+
+        // Click a note, drag it up two steps, then select a passage by dragging across.
+        val sheet = desk.ribbon!!.sheets[0]
+        val head = sheet.shapes.filterIsInstance<Glyph>().first { it.owner?.t == 10080L }
+        val music = onNode(hasContentDescription("Voice, bar", substring = true))
+        val k = minOf((onAllNodes(isRoot())[0].fetchSemanticsNode().size.height - 66 - 348 - 74) / (sheet.h + 1f), 11.5f)
+        val high = music.fetchSemanticsNode().size.height
+        val at = Offset((head.x + 0.6f) * k, head.y * k + (high - sheet.h * k) / 2)
+        music.performMouseInput { moveTo(at); press(); moveBy(Offset(0f, -k * 0.6f)); moveBy(Offset(0f, -k * 0.4f)); release() }
+        step(this)
+        assertEquals("F5", desk.state.note!!.names.single())
+        type(desk, listOf(Key.Z), ctrl = true)
+        assertEquals("D5", desk.state.note!!.names.single())
+        val x = sheet.systems[0].x(40320) * k
+        music.performMouseInput { moveTo(Offset(at.x - k, at.y + 9 * k)); press(); moveTo(Offset(x / 2, at.y)); moveTo(Offset(x, at.y - 3 * k)); release() }
+        step(this)
+        assertNotNull(desk.state.sel)
+
+        // Type another version, then go back to the first.
+        onNodeWithContentDescription("Type a version as letters").let { box ->
+            for (part in listOf("e", "8", " d8 e4", " d8 b8", " a4")) { box.performTextInput(part); step(this, 8); box.assertIsFocused() }
+        }
+        step(this)
+        assertEquals("e8 d8 e4 d8 b8 a4", desk.typed)
+        assertEquals(2, desk.state.takes.single().names.size)
+        shot("typed-take")
+        onNodeWithContentDescription("Take A").performClick()
+        step(this)
+        assertEquals(0, desk.state.takes.single().active)
+
+        // Move a player in the room.
+        onNodeWithText("Page and room").performClick()
+        step(this)
+        onNodeWithContentDescription("drag or use", substring = true).performMouseInput { moveTo(center); press(); moveBy(Offset(60f, 0f)); moveBy(Offset(60f, 40f)); release() }
+        step(this)
+        assertTrue(desk.state.players[0].x > 20)
+        onNodeWithText("Cathedral").performClick()
+        assertEquals(3, desk.state.room)
+        assertNull(desk.state.error)
+        onNodeWithContentDescription("All songs").performClick()
+        step(this)
+        shot("home-songs")
+        waitUntil(timeoutMillis = 10_000) { step(this, 2); onAllNodesWithText("Untitled").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("Untitled").assertExists()
+    }
+
+    @Test fun players_come_and_go() = app { desk ->
+        onNodeWithText("Choose players, key and meter").performClick()
+        step(this)
+        onNodeWithText("Flute").performClick()
+        step(this)
+        onNodeWithContentDescription("Remove Voice").performClick()
+        step(this)
+        onNodeWithContentDescription("Remove Voice").assertDoesNotExist()
+        onNodeWithText("Start writing").performClick()
+        step(this)
+        assertEquals(listOf("Flute", "Piano"), desk.state.parts.map { it.name })
+        onNodeWithText("Instruments").performClick()
+        step(this)
+        onNodeWithText("Oboe").performClick()
+        step(this)
+        onNodeWithContentDescription("Remove Oboe").assertExists()
+        onNodeWithContentDescription("Move Oboe up").performClick()
+        step(this)
+        onNodeWithContentDescription("Remove Flute").performClick()
+        step(this)
+        assertEquals(listOf("Oboe", "Piano"), desk.state.parts.map { it.name })
+        onNodeWithContentDescription("Remove Flute").assertDoesNotExist()
     }
 
     @Test fun fits_a_small_window() = app(900, 640) { desk ->
