@@ -11,6 +11,7 @@ const HELP: &str = "descant: write, check and print music
   descant play-notes 'e8 d8 e4' OUT  typed notes straight to a file
   descant demo DIR                   write the sample scores
   descant bench                      time the engine on a very large score
+  descant --version
 
   --part NAME     only this instrument        --staff MM   staff height (default 7)
   --paper a4|letter|tabloid                   --concert    show sounding pitch
@@ -197,7 +198,11 @@ fn run() -> Res<()> {
             }
         }
         ["bench"] => bench()?,
-        _ => print!("{HELP}"),
+        ["--version" | "-V"] => println!("descant {}", env!("CARGO_PKG_VERSION")),
+        [] | ["help" | "--help" | "-h"] => print!("{HELP}"),
+        [x, ..] => {
+            return Err(format!("cannot do \"{x}\" with that; run descant alone for help").into())
+        }
     }
     Ok(())
 }
