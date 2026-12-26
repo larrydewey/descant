@@ -108,7 +108,7 @@ fn split(
     let mut p = (pos.div_euclid(g) + 1) * g;
     while p < pos + dur {
         let l = lv(p);
-        if best.map_or(true, |b| l < b.0) {
+        if best.is_none_or(|b| l < b.0) {
             best = Some((l, p));
         }
         p += g;
@@ -259,8 +259,8 @@ pub fn voice(bars: &[Bar], v: &Voice, fill: bool) -> Vec<Vec<Item>> {
                         dots,
                         tuplet: tup,
                         event: ev,
-                        first: ev.map_or(true, |x| x == t),
-                        cont: ev.map_or(false, |x| t + dur < x + v.events[&x].dur),
+                        first: ev.is_none_or(|x| x == t),
+                        cont: ev.is_some_and(|x| t + dur < x + v.events[&x].dur),
                         beam: None,
                         full_bar: false,
                     });

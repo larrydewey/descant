@@ -62,10 +62,12 @@ pub fn export(s: &Score) -> String {
     o.push_str("</score-partwise>\n");
     o
 }
+/// A lane, its voice if it has one, and the written items of each bar.
+type Notated<'a> = (Lane, Option<&'a Voice>, Vec<Vec<Item>>);
 fn part(o: &mut String, s: &Score, p: &Part, first_part: bool, bars: &[Bar]) {
     let written = p.transpose.inverse();
     let lanes: Vec<(Lane, &Voice)> = p.voices.iter().map(|(l, v)| (*l, v)).collect();
-    let mut notated: Vec<(Lane, Option<&Voice>, Vec<Vec<Item>>)> = lanes
+    let mut notated: Vec<Notated> = lanes
         .iter()
         .map(|(l, v)| (*l, Some(*v), notate::voice(bars, v, l.1 == 0)))
         .collect();
@@ -116,8 +118,8 @@ fn part(o: &mut String, s: &Score, p: &Part, first_part: bool, bars: &[Bar]) {
         }
         let prev = bi.checked_sub(1).map(|i| &bars[i]);
         let (nk, nm) = (
-            prev.map_or(true, |x| x.key != b.key),
-            prev.map_or(true, |x| x.meter != b.meter),
+            prev.is_none_or(|x| x.key != b.key),
+            prev.is_none_or(|x| x.meter != b.meter),
         );
         if nk || nm {
             o.push_str("<attributes>");
@@ -546,7 +548,9 @@ pub fn import(bytes: &[u8]) -> Result<(Score, Report), String> {
     if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
         let le = bytes[0] == 0xff;
         let u: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| {
                 if le {
                     u16::from_le_bytes([c[0], c[1]])
@@ -773,28 +777,25 @@ fn text(src: &str) -> Result<(Score, Report), String> {
                                         s.keys.insert(at, k as i8);
                                     }
                                 }
-                                "time" => {
-                                    if pi == 0 {
-                                        let (b, d) = (
-                                            kid(c, "beats").unwrap_or_default(),
-                                            int(kid(c, "beat-type")).unwrap_or(4),
+                                "time" if pi == 0 => {
+                                    let (b, d) = (
+                                        kid(c, "beats").unwrap_or_default(),
+                                        int(kid(c, "beat-type")).unwrap_or(4),
+                                    );
+                                    let num: u32 = b
+                                        .split('+')
+                                        .filter_map(|x| x.trim().parse::<u32>().ok())
+                                        .sum();
+                                    if num > 0 && num < 65 && [1, 2, 4, 8, 16, 32].contains(&d) {
+                                        s.meters.insert(
+                                            at,
+                                            Meter {
+                                                num: num as u8,
+                                                den: d as u8,
+                                            },
                                         );
-                                        let num: u32 = b
-                                            .split('+')
-                                            .filter_map(|x| x.trim().parse::<u32>().ok())
-                                            .sum();
-                                        if num > 0 && num < 65 && [1, 2, 4, 8, 16, 32].contains(&d)
-                                        {
-                                            s.meters.insert(
-                                                at,
-                                                Meter {
-                                                    num: num as u8,
-                                                    den: d as u8,
-                                                },
-                                            );
-                                        } else {
-                                            skip("unusual meter");
-                                        }
+                                    } else {
+                                        skip("unusual meter");
                                     }
                                 }
                                 _ => {}

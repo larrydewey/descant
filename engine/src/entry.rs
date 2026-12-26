@@ -96,7 +96,7 @@ pub fn parse_timed(src: &str, key: i8, near: Pitch) -> Result<(Voice, T), EntryE
                     let normal = match n {
                         2 => 3,
                         3 => 2,
-                        5 | 6 | 7 => 4,
+                        5..=7 => 4,
                         9 => 8,
                         _ => return err(s, "that tuplet is not supported"),
                     };

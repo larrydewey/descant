@@ -235,7 +235,7 @@ impl Meter {
         WHOLE * self.num as T / self.den as T
     }
     pub fn compound(&self) -> bool {
-        self.num > 3 && self.num % 3 == 0 && self.den >= 8
+        self.num > 3 && self.num.is_multiple_of(3) && self.den >= 8
     }
     /// Beat lengths, in order.
     pub fn beats(&self) -> Vec<T> {

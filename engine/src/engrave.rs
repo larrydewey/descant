@@ -161,7 +161,7 @@ pub fn layout(s: &Score, o: &Options) -> Layout {
     let sel: Vec<&Part> = s
         .parts
         .iter()
-        .filter(|p| o.parts.as_ref().map_or(true, |x| x.contains(&p.id)))
+        .filter(|p| o.parts.as_ref().is_none_or(|x| x.contains(&p.id)))
         .collect();
     let mut staves: Vec<Staff> = vec![];
     for p in &sel {
@@ -653,7 +653,8 @@ fn plan(
         let mut m: BTreeMap<T, (f64, f64)> = BTreeMap::new();
         m.insert(b.start, (0.0, HEAD));
         // Lyric half-widths, per staff and verse, in time order.
-        let mut words: HashMap<(usize, usize, u8), Vec<(T, f64, bool)>> = HashMap::new();
+        type Widths = Vec<(T, f64, bool)>;
+        let mut words: HashMap<(usize, usize, u8), Widths> = HashMap::new();
         for (si, st) in staves.iter().enumerate() {
             let two = st
                 .lanes
@@ -1040,10 +1041,8 @@ fn system(
             let xe = edges[ci].1;
             let kind = s.barlines.get(&bars[c.bars.1 - 1].end);
             for &(t, d) in &spans {
-                if last && ci + 1 == cells.len() && kind != Some(&Barline::RepeatEnd) {
-                    ops.push(Op::Line(xe - 0.85, t, xe - 0.85, d, 0.16));
-                    ops.push(Op::Line(xe - 0.25, t, xe - 0.25, d, 0.5));
-                } else if kind == Some(&Barline::RepeatEnd) {
+                let ends = last && ci + 1 == cells.len();
+                if ends || kind == Some(&Barline::RepeatEnd) {
                     ops.push(Op::Line(xe - 0.85, t, xe - 0.85, d, 0.16));
                     ops.push(Op::Line(xe - 0.25, t, xe - 0.25, d, 0.5));
                 } else if kind == Some(&Barline::Double) {
@@ -1058,16 +1057,16 @@ fn system(
                     ops.push(Op::Line(xs + 0.6, t, xs + 0.6, d, 0.16));
                 }
             }
-            for i in a..=b {
+            for y in &ys[a..=b] {
                 for dy in [1.5, 2.5] {
                     if kind == Some(&Barline::RepeatEnd) {
-                        ops.push(Op::Glyph("dot", xe - 1.65, ys[i] + dy, 1.0));
+                        ops.push(Op::Glyph("dot", xe - 1.65, y + dy, 1.0));
                     }
                     if s.barlines.get(&bars[c.bars.0].start) == Some(&Barline::RepeatStart) {
                         ops.push(Op::Glyph(
                             "dot",
                             edges[ci].0 + if ci == 0 { 0.9 } else { 1.15 },
-                            ys[i] + dy,
+                            y + dy,
                             1.0,
                         ));
                     }
@@ -1098,7 +1097,7 @@ fn system(
     if !first && b0 > 0 {
         ops.push(Op::Text {
             x: ind,
-            y: drawn[0].2.min(-1.2).max(-3.2),
+            y: drawn[0].2.clamp(-3.2, -1.2),
             size: 1.6,
             anchor: Anchor::Start,
             face: Face::Italic,
@@ -1482,12 +1481,7 @@ fn staff(
                         (_, true) => ("accentB", 0.68),
                         _ => ("accent", 0.68),
                     };
-                    ops.push(Op::Glyph(
-                        g,
-                        cx - w,
-                        head_side + if p.up { 0.0 } else { 0.0 },
-                        1.0,
-                    ));
+                    ops.push(Op::Glyph(g, cx - w, head_side, 1.0));
                     head_side += d;
                 }
             }
@@ -1770,10 +1764,8 @@ fn staff(
         } else {
             lo.max(5.0) + 1.7
         };
-        if has_dyn {
-            if sung {
-                hi = y - 1.4;
-            }
+        if has_dyn && sung {
+            hi = y - 1.4;
         }
         let mut text_hi = hi;
         for (&t, ms) in st.part.marks.range(..t1) {
@@ -2011,7 +2003,7 @@ fn beam(ops: &mut Vec<Op>, placed: &mut [Placed], g: &[usize], st: &Staff) {
         .count()
         > 1;
     let up = if two {
-        placed[g[0]].li % 2 == 0
+        placed[g[0]].li.is_multiple_of(2)
     } else {
         // Whichever note is furthest from the middle decides.
         let far = g
