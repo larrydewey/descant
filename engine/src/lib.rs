@@ -2,6 +2,7 @@
 //!
 //! Music is stored by position, not by bar. Bars, ties, rests and beams are worked out when
 //! the score is notated, so changing the meter re-bars everything correctly.
+pub mod bars;
 pub mod edit;
 pub mod engrave;
 pub mod entry;

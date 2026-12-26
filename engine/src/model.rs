@@ -388,6 +388,31 @@ pub struct Score {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub endings: BTreeMap<T, Ending>,
     pub takes: BTreeMap<u32, TakeSet>,
+    /// Where the players sit when the score is played.
+    #[serde(default, skip_serializing_if = "Room::is_plain")]
+    pub room: Room,
+}
+/// The place a score is played in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Room {
+    /// 0 for the usual one, or a room chosen by number from 1.
+    pub kind: u8,
+    pub places: Vec<Place>,
+}
+impl Room {
+    pub fn is_plain(&self) -> bool {
+        *self == Room::default()
+    }
+}
+/// Where one player, or one voice of a choir, stands. Anyone not listed has a usual place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub part: u32,
+    pub lane: Option<Lane>,
+    /// -100 far left to 100 far right.
+    pub x: i16,
+    /// 0 next to the listener to 100 at the back wall.
+    pub y: i16,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bar {
@@ -426,6 +451,7 @@ impl Default for Score {
             barlines: BTreeMap::new(),
             endings: BTreeMap::new(),
             takes: BTreeMap::new(),
+            room: Room::default(),
         }
     }
 }

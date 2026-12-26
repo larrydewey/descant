@@ -1,0 +1,24 @@
+[package]
+name = "descant-studio"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "Everything the Descant apps do, without the screens"
+publish = false
+[lints.rust]
+unsafe_code = "forbid"
+[features]
+default = ["device"]
+# Speakers, microphone and MIDI keyboards of the machine it runs on.
+device = ["dep:cpal", "dep:midir"]
+[dependencies]
+descant-engine = { path = "../engine" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+svg2pdf = "0.13"
+pdf-writer = "0.12"
+rustysynth = "1.3"
+cpal = { version = "0.18", optional = true }
+midir = { version = "0.11", optional = true }
+[dev-dependencies]
+proptest = "1"

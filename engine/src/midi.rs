@@ -109,6 +109,175 @@ fn loudness(d: &str) -> Option<i32> {
         _ => return None,
     })
 }
+/// One player's music as it sounds, repeats included.
+pub struct Track {
+    pub part: u32,
+    /// Set when every voice of a choir is a singer of its own.
+    pub lane: Option<Lane>,
+    /// Ticks from the start of playing, an order for things at the same moment, and a MIDI message
+    /// on channel 0.
+    pub events: Vec<(T, u8, [u8; 3])>,
+}
+/// Choir voices sing separately; everyone else plays all their own notes.
+pub fn players(p: &Part) -> Vec<Option<Lane>> {
+    if p.family == "Voice" && p.voices.len() > 1 {
+        p.voices.keys().map(|l| Some(*l)).collect()
+    } else {
+        vec![None]
+    }
+}
+pub fn play(s: &Score) -> Vec<Track> {
+    let order = play_order(s);
+    s.parts
+        .iter()
+        .flat_map(|p| players(p).into_iter().map(move |l| (p, l)))
+        .map(|(p, lane)| Track {
+            part: p.id,
+            lane,
+            events: perform(p, lane, &order),
+        })
+        .collect()
+}
+fn perform(p: &Part, only: Option<Lane>, order: &[(T, T)]) -> Vec<(T, u8, [u8; 3])> {
+    let mut starts = vec![];
+    let mut acc = 0;
+    for (a, b) in order {
+        starts.push(acc);
+        acc += b - a;
+    }
+    let mut ev: Vec<(T, u8, [u8; 3])> = vec![];
+    let level = |t: T| -> i32 {
+        let mut base = (0, 80);
+        for (&mt, ms) in p.marks.range(..=t) {
+            for m in ms {
+                if let Mark::Dynamic(d) = m {
+                    if let Some(l) = loudness(d) {
+                        base = (mt, l);
+                    }
+                }
+            }
+        }
+        for (&mt, ms) in p.marks.range(..=t) {
+            for m in ms {
+                if let Mark::Hairpin { grow, end } = m {
+                    if mt >= base.0 && *end > mt {
+                        let target = p
+                            .marks
+                            .range(*end..)
+                            .next()
+                            .and_then(|x| {
+                                x.1.iter().find_map(|m| {
+                                    if let Mark::Dynamic(d) = m {
+                                        loudness(d)
+                                    } else {
+                                        None
+                                    }
+                                })
+                            })
+                            .unwrap_or(base.1 + if *grow { 16 } else { -16 });
+                        let f = ((t - mt) as f64 / (end - mt) as f64).min(1.0);
+                        base.1 += ((target - base.1) as f64 * f) as i32;
+                    }
+                }
+            }
+        }
+        base.1.clamp(1, 127)
+    };
+    for (i, (a, b)) in order.iter().enumerate() {
+        let off = starts[i] - a;
+        for (&t, ms) in p.marks.range(..*b) {
+            for m in ms {
+                if let Mark::Pedal { end } = m {
+                    let (x, y) = (t.max(*a), (*end).min(*b));
+                    if x < y {
+                        ev.push((x + off, 2, [0xb0, 64, 127]));
+                        ev.push((y + off, 1, [0xb0, 64, 0]));
+                    }
+                }
+            }
+        }
+        for (_, v) in p.voices.iter().filter(|v| only.is_none_or(|l| l == *v.0)) {
+            let mut held: Vec<Pitch> = vec![];
+            for (&t, e) in v.events.range(*a..*b) {
+                if e.cue {
+                    held.clear();
+                    continue;
+                }
+                let has = |x| e.arts.contains(&x);
+                let full = e.dur.min(b - t);
+                let len = if has(Art::Staccatissimo) {
+                    full / 4
+                } else if has(Art::Staccato) {
+                    full / 2
+                } else if has(Art::Tenuto) {
+                    full
+                } else {
+                    full - (full / 16).min(Q / 16)
+                };
+                let vel = (level(t)
+                    + if has(Art::Accent) {
+                        14
+                    } else if has(Art::Marcato) {
+                        20
+                    } else {
+                        0
+                    })
+                .clamp(1, 127) as u8;
+                // Grace notes are quick and borrow their time from the note they lead to.
+                let each = (Q / 8).min(len / (2 * e.grace.len().max(1) as T));
+                let lead = each * e.grace.len() as T;
+                for (n, g) in e.grace.iter().enumerate().filter(|_| each > 0) {
+                    let x = t + off + each * n as T;
+                    for p in &g.notes {
+                        let k = p.midi().clamp(0, 127) as u8;
+                        ev.push((x, 3, [0x90, k, vel]));
+                        ev.push((x + each, 2, [0x80, k, 0]));
+                    }
+                }
+                let roll = if has(Art::Arpeggio) {
+                    (Q / 12).min((len - lead) / (2 * e.notes.len() as T))
+                } else {
+                    0
+                };
+                let again = if e.tremolo > 0 {
+                    let mut step = Q;
+                    while step > e.dur && step > Q / 8 {
+                        step /= 2;
+                    }
+                    (step >> e.tremolo).max(Q / 16)
+                } else {
+                    T::MAX
+                };
+                let mut now = vec![];
+                for (n, nt) in e.notes.iter().enumerate() {
+                    let k = nt.pitch.midi().clamp(0, 127) as u8;
+                    let from = lead + roll * n as T;
+                    if !held.contains(&nt.pitch) {
+                        ev.push((t + off + from, 3, [0x90, k, vel]));
+                    }
+                    let mut x = from.saturating_add(again);
+                    while x < len {
+                        ev.push((t + off + x, 2, [0x80, k, 0]));
+                        ev.push((t + off + x, 3, [0x90, k, vel]));
+                        x += again;
+                    }
+                    // Only hold on if the next event really has this pitch.
+                    let next = nt.tie
+                        && v.events.range(t + 1..*b).next().is_some_and(|(nt2, ne)| {
+                            *nt2 == t + e.dur && ne.notes.iter().any(|x| x.pitch == nt.pitch)
+                        });
+                    if next {
+                        now.push(nt.pitch);
+                    } else {
+                        ev.push((t + off + len, 2, [0x80, k, 0]));
+                    }
+                }
+                held = now;
+            }
+        }
+    }
+    ev
+}
 pub fn export(s: &Score) -> Vec<u8> {
     let order = play_order(s);
     let mut starts = vec![];
@@ -172,136 +341,11 @@ pub fn export(s: &Score) -> Vec<u8> {
         vlq(p.name.len() as u32, &mut nm);
         nm.extend(p.name.bytes());
         ev.push((0, 0, nm));
-        let level = |t: T| -> i32 {
-            let mut base = (0, 80);
-            for (&mt, ms) in p.marks.range(..=t) {
-                for m in ms {
-                    if let Mark::Dynamic(d) = m {
-                        if let Some(l) = loudness(d) {
-                            base = (mt, l);
-                        }
-                    }
-                }
-            }
-            for (&mt, ms) in p.marks.range(..=t) {
-                for m in ms {
-                    if let Mark::Hairpin { grow, end } = m {
-                        if mt >= base.0 && *end > mt {
-                            let target = p
-                                .marks
-                                .range(*end..)
-                                .next()
-                                .and_then(|x| {
-                                    x.1.iter().find_map(|m| {
-                                        if let Mark::Dynamic(d) = m {
-                                            loudness(d)
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                })
-                                .unwrap_or(base.1 + if *grow { 16 } else { -16 });
-                            let f = ((t - mt) as f64 / (end - mt) as f64).min(1.0);
-                            base.1 += ((target - base.1) as f64 * f) as i32;
-                        }
-                    }
-                }
-            }
-            base.1.clamp(1, 127)
-        };
-        for (i, (a, b)) in order.iter().enumerate() {
-            let off = starts[i] - a;
-            for (&t, ms) in p.marks.range(..*b) {
-                for m in ms {
-                    if let Mark::Pedal { end } = m {
-                        let (x, y) = (t.max(*a), (*end).min(*b));
-                        if x < y {
-                            ev.push((x + off, 2, vec![0xb0 | ch, 64, 127]));
-                            ev.push((y + off, 1, vec![0xb0 | ch, 64, 0]));
-                        }
-                    }
-                }
-            }
-            for v in p.voices.values() {
-                let mut held: Vec<Pitch> = vec![];
-                for (&t, e) in v.events.range(*a..*b) {
-                    if e.cue {
-                        held.clear();
-                        continue;
-                    }
-                    let has = |x| e.arts.contains(&x);
-                    let full = e.dur.min(b - t);
-                    let len = if has(Art::Staccatissimo) {
-                        full / 4
-                    } else if has(Art::Staccato) {
-                        full / 2
-                    } else if has(Art::Tenuto) {
-                        full
-                    } else {
-                        full - (full / 16).min(Q / 16)
-                    };
-                    let vel = (level(t)
-                        + if has(Art::Accent) {
-                            14
-                        } else if has(Art::Marcato) {
-                            20
-                        } else {
-                            0
-                        })
-                    .clamp(1, 127) as u8;
-                    // Grace notes are quick and borrow their time from the note they lead to.
-                    let each = (Q / 8).min(len / (2 * e.grace.len().max(1) as T));
-                    let lead = each * e.grace.len() as T;
-                    for (n, g) in e.grace.iter().enumerate().filter(|_| each > 0) {
-                        let x = t + off + each * n as T;
-                        for p in &g.notes {
-                            let k = p.midi().clamp(0, 127) as u8;
-                            ev.push((x, 3, vec![0x90 | ch, k, vel]));
-                            ev.push((x + each, 2, vec![0x80 | ch, k, 0]));
-                        }
-                    }
-                    let roll = if has(Art::Arpeggio) {
-                        (Q / 12).min((len - lead) / (2 * e.notes.len() as T))
-                    } else {
-                        0
-                    };
-                    let again = if e.tremolo > 0 {
-                        let mut step = Q;
-                        while step > e.dur && step > Q / 8 {
-                            step /= 2;
-                        }
-                        (step >> e.tremolo).max(Q / 16)
-                    } else {
-                        T::MAX
-                    };
-                    let mut now = vec![];
-                    for (n, nt) in e.notes.iter().enumerate() {
-                        let k = nt.pitch.midi().clamp(0, 127) as u8;
-                        let from = lead + roll * n as T;
-                        if !held.contains(&nt.pitch) {
-                            ev.push((t + off + from, 3, vec![0x90 | ch, k, vel]));
-                        }
-                        let mut x = from.saturating_add(again);
-                        while x < len {
-                            ev.push((t + off + x, 2, vec![0x80 | ch, k, 0]));
-                            ev.push((t + off + x, 3, vec![0x90 | ch, k, vel]));
-                            x += again;
-                        }
-                        // Only hold on if the next event really has this pitch.
-                        let next = nt.tie
-                            && v.events.range(t + 1..*b).next().is_some_and(|(nt2, ne)| {
-                                *nt2 == t + e.dur && ne.notes.iter().any(|x| x.pitch == nt.pitch)
-                            });
-                        if next {
-                            now.push(nt.pitch);
-                        } else {
-                            ev.push((t + off + len, 2, vec![0x80 | ch, k, 0]));
-                        }
-                    }
-                    held = now;
-                }
-            }
-        }
+        ev.extend(
+            perform(p, None, &order)
+                .into_iter()
+                .map(|(t, o, m)| (t, o, vec![m[0] | ch, m[1], m[2]])),
+        );
         tracks.push(track(ev));
     }
     let mut o = b"MThd".to_vec();

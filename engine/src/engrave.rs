@@ -22,6 +22,74 @@ pub enum Op {
         face: Face,
         s: String,
     },
+    /// Draws nothing: says what the shapes around it are, so that a screen can be clicked on.
+    Tag(Tag),
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tag {
+    /// The shapes up to `End` belong to this note or chord.
+    Event {
+        part: u32,
+        lane: Lane,
+        t: T,
+    },
+    End,
+    /// One notehead of the event being drawn: which note of the chord, its left edge, middle and width.
+    Head {
+        note: usize,
+        x: f64,
+        y: f64,
+        w: f64,
+    },
+    /// Five lines from `x0` to `x1`, the top one at `y`.
+    Staff {
+        part: u32,
+        staff: u8,
+        x0: f64,
+        x1: f64,
+        y: f64,
+    },
+    /// Where a moment stands on the line of music described by the last `System`.
+    Time {
+        t: T,
+        x: f64,
+    },
+    /// Top and bottom staff lines of a line of music.
+    System {
+        y0: f64,
+        y1: f64,
+    },
+}
+impl Tag {
+    fn moved(self, dx: f64, dy: f64) -> Tag {
+        match self {
+            Tag::Head { note, x, y, w } => Tag::Head {
+                note,
+                x: x + dx,
+                y: y + dy,
+                w,
+            },
+            Tag::Staff {
+                part,
+                staff,
+                x0,
+                x1,
+                y,
+            } => Tag::Staff {
+                part,
+                staff,
+                x0: x0 + dx,
+                x1: x1 + dx,
+                y: y + dy,
+            },
+            Tag::Time { t, x } => Tag::Time { t, x: x + dx },
+            Tag::System { y0, y1 } => Tag::System {
+                y0: y0 + dy,
+                y1: y1 + dy,
+            },
+            x => x,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Anchor {
@@ -930,6 +998,7 @@ fn moved(ops: Vec<Op>, dx: f64, dy: f64) -> Vec<Op> {
                 face,
                 s,
             },
+            Op::Tag(t) => Op::Tag(t.moved(dx, dy)),
         })
         .collect()
 }
@@ -975,6 +1044,7 @@ fn extent(ops: &[Op]) -> (f64, f64, f64, f64) {
                 add(l, y - size * 0.75);
                 add(l + w, y + size * 0.22);
             }
+            Op::Tag(_) => {}
         }
     }
     r
@@ -1184,6 +1254,25 @@ fn system(
         i = j + 1;
     }
     let line_end = ys[ys.len() - 1] + 4.0;
+    ops.push(Op::Tag(Tag::System {
+        y0: 0.0,
+        y1: line_end,
+    }));
+    for (ci, c) in cells.iter().enumerate() {
+        ops.extend(c.cols.iter().map(|k| {
+            Op::Tag(Tag::Time {
+                t: k.t,
+                x: pos[ci][&k.t],
+            })
+        }));
+        // The end of a line and the start of the next are the same moment in two places.
+        if ci + 1 == cells.len() {
+            ops.push(Op::Tag(Tag::Time {
+                t: bars[c.bars.1 - 1].end,
+                x: edges[ci].1,
+            }));
+        }
+    }
     if drawn.len() > 1 {
         ops.push(Op::Line(ind, 0.0, ind, line_end, 0.16));
     }
@@ -1309,6 +1398,13 @@ fn staff(
     let mut ops: Vec<Op> = (0..5)
         .map(|i| Op::Line(ind, i as f64, end_x, i as f64, 0.12))
         .collect();
+    ops.push(Op::Tag(Tag::Staff {
+        part: st.part.id,
+        staff: st.no,
+        x0: ind,
+        x1: end_x,
+        y: 0.0,
+    }));
     let yof = |p: Pitch, t: T| 4.0 - (p.dia() - st.clef_at(t).bottom()) as f64 / 2.0;
     // Clef, key, meter.
     let b0 = &bars[cells[0].bars.0];
@@ -1576,6 +1672,7 @@ fn staff(
                 } else {
                     (p.bot + 3.5 + extra).max(2.0)
                 };
+                ops.push(tag(st, p.li, it.event.unwrap()));
                 ops.push(Op::Line(
                     p.stem_x,
                     if p.up { p.bot - 0.17 } else { p.top + 0.17 },
@@ -1586,6 +1683,7 @@ fn staff(
                 if base >= 8 {
                     ops.push(Op::Glyph(flag(base, p.up), p.stem_x - 0.06, p.tip, 1.0));
                 }
+                ops.push(Op::Tag(Tag::End));
             } else {
                 p.tip = if p.up { p.top } else { p.bot };
                 p.stem_x = p.x + p.w / 2.0;
@@ -1609,6 +1707,7 @@ fn staff(
             2 => "head2",
             _ => "head4",
         };
+        ops.push(tag(st, p.li, it.event.unwrap()));
         let small = it.event.is_some_and(|e| st.lanes[p.li].1.events[&e].cue);
         let mut side = vec![false; p.heads.len()];
         if p.up {
@@ -1631,6 +1730,12 @@ fn staff(
             } else {
                 h.0
             };
+            ops.push(Op::Tag(Tag::Head {
+                note: k,
+                x: hx,
+                y: h.1,
+                w: p.w,
+            }));
             if small {
                 // Keep the small head against the stem.
                 let dx = if p.up { p.w * (1.0 - SMALL) } else { 0.0 };
@@ -1755,6 +1860,7 @@ fn staff(
             ops.push(Op::Glyph(G[e.tremolo.clamp(1, 4) as usize - 1], x, y, 1.0));
             top = top.min(y - 1.6);
         }
+        ops.push(Op::Tag(Tag::End));
         for g in e.grace.iter().filter(|_| it.first) {
             for q in st.shown_grace(it.event.unwrap(), g) {
                 let y = yof(q.0, it.t);
@@ -2053,6 +2159,7 @@ fn staff(
                     continue;
                 };
                 let (cx, w) = (p.x + p.w / 2.0, text_w(&ly.text, LYR));
+                ops.push(tag(st, *li, it.event.unwrap()));
                 ops.push(Op::Text {
                     x: cx,
                     y,
@@ -2061,6 +2168,7 @@ fn staff(
                     face: Face::Roman,
                     s: ly.text.clone(),
                 });
+                ops.push(Op::Tag(Tag::End));
                 if let Some((px, true)) = prev {
                     let gap = cx - w / 2.0 - px;
                     let n = (gap / 9.0).floor().max(1.0) as usize;
@@ -2320,6 +2428,13 @@ fn staff(
         }
     }
     ops
+}
+fn tag(st: &Staff, li: usize, t: T) -> Op {
+    Op::Tag(Tag::Event {
+        part: st.part.id,
+        lane: (st.no, st.lanes[li].0),
+        t,
+    })
 }
 /// The sign for a clef, and the line it sits on.
 fn clef(c: Clef) -> (&'static str, f64) {
@@ -2651,7 +2766,8 @@ fn beam(ops: &mut Vec<Op>, placed: &mut [Placed], g: &[usize], st: &Staff) {
 
 // ---- SVG ----
 const GLYPHS: &str = include_str!("../../assets/glyphs.json");
-fn glyphs() -> &'static HashMap<String, String> {
+/// Outlines of the music symbols as SVG paths, ten units to a staff space.
+pub fn glyphs() -> &'static HashMap<String, String> {
     static G: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
     G.get_or_init(|| serde_json::from_str(GLYPHS).expect("bundled glyphs"))
 }
@@ -2695,6 +2811,7 @@ pub fn svg(l: &Layout, page: usize) -> String {
             let s = s.replace('&', "&amp;").replace('<', "&lt;");
             write!(o, "<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"'{fam}'\"{st} font-size=\"{:.1}\" text-anchor=\"{a}\">{s}</text>", x * k, y * k, size * k)
         }
+        Op::Tag(_) => Ok(()),
     };
     }
     o.push_str("</g></svg>");

@@ -38,6 +38,9 @@ pub enum Edit {
     AddPart(usize, Box<Part>),
     DropPart(u32),
     Take(u32, Option<TakeSet>),
+    Room(Room),
+    /// Swap the whole score, for changes that move everything after them.
+    All(Box<Score>),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditError {
@@ -170,6 +173,8 @@ fn apply(s: &mut Score, e: Edit) -> Result<Edit, EditError> {
             };
             Edit::Take(id, old)
         }
+        Edit::Room(r) => Edit::Room(std::mem::replace(&mut s.room, r)),
+        Edit::All(new) => Edit::All(Box::new(std::mem::replace(s, *new))),
     })
 }
 
@@ -351,6 +356,21 @@ impl Editor {
             edits.push(Edit::End(probe.bars().last().map_or(at + len, |b| b.end)));
         }
         self.commit("Write notes", edits)
+    }
+    /// Put empty bars in before the bar starting at `at`.
+    pub fn insert_bars(&mut self, at: T, n: u32) -> R {
+        if n == 0 || n > 2000 {
+            return Err(EditError::BadRange);
+        }
+        let s = crate::bars::insert(&self.score, at, n);
+        self.commit("Add bars", vec![Edit::All(Box::new(s))])
+    }
+    pub fn delete_bars(&mut self, from: T, to: T) -> R {
+        if to <= from {
+            return Err(EditError::BadRange);
+        }
+        let s = crate::bars::delete(&self.score, from, to);
+        self.commit("Delete bars", vec![Edit::All(Box::new(s))])
     }
     pub fn clear(&mut self, part: u32, lane: Lane, from: T, to: T) -> R {
         let e = self.overwrite(part, lane, from, to, Voice::default())?;
@@ -555,9 +575,12 @@ impl Editor {
         Ok(edits)
     }
     /// Fold the last undo step into the one before it.
-    fn merge_last(&mut self, label: &str) {
-        let (_, mut late) = self.undo.pop().expect("just committed");
-        let (_, early) = self.undo.pop().expect("just committed");
+    pub fn merge_last(&mut self, label: &str) {
+        if self.undo.len() < 2 {
+            return;
+        }
+        let (_, mut late) = self.undo.pop().expect("checked");
+        let (_, early) = self.undo.pop().expect("checked");
         late.extend(early);
         self.undo.push((label.into(), late));
     }

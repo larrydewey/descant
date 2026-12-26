@@ -6,8 +6,9 @@ use std::{
     path::Path,
 };
 
+/// 3 added the room.
 /// 2 added grace notes, cues, clef changes, endings, pedal, octave lines and more ornaments.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const LIMIT: u64 = 512 << 20;
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Doc {

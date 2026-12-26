@@ -1,0 +1,14 @@
+[package]
+name = "descant-bridge"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "Lets the Kotlin screens call the studio"
+publish = false
+[lib]
+name = "descant"
+crate-type = ["cdylib"]
+[dependencies]
+descant-studio = { path = "../studio" }
+descant-engine = { path = "../engine" }
+jni = "0.22"

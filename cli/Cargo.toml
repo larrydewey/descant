@@ -6,5 +6,4 @@ license = "MIT"
 publish = false
 [dependencies]
 descant-engine = { path = "../engine" }
-svg2pdf = "0.13"
-pdf-writer = "0.12"
+descant-studio = { path = "../studio", default-features = false }
