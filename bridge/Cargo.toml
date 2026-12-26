@@ -12,3 +12,5 @@ crate-type = ["cdylib"]
 descant-studio = { path = "../studio" }
 descant-engine = { path = "../engine" }
 jni = "0.22"
+[target.'cfg(target_os = "android")'.dependencies]
+ndk-context = "0.1"

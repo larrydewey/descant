@@ -12,9 +12,8 @@ import java.io.File
 import java.nio.file.Files
 import kotlin.test.*
 
-private class Bench(override val songs: String) : Platform {
+private class Bench(override val songs: String, override val phone: Boolean = false) : Platform {
     override val sounds: String? = System.getenv("DESCANT_SOUNDS")
-    override val phone = false
     val written = File(songs, "out").apply { mkdirs() }
     override suspend fun pickSong(): String? = null
     override suspend fun pickTarget(name: String) = File(written, name).path
@@ -29,10 +28,10 @@ class AppTest {
     private val folder = Files.createTempDirectory("descant").toFile()
     private val bench = Bench(folder.path)
 
-    private fun app(w: Int = 1440, h: Int = 960, body: ComposeUiTest.(Desk) -> Unit) = runDesktopComposeUiTest(w, h) {
+    private fun app(w: Int = 1440, h: Int = 960, phone: Boolean = false, body: ComposeUiTest.(Desk) -> Unit) = runDesktopComposeUiTest(w, h) {
         lateinit var desk: Desk
         mainClock.autoAdvance = false
-        setContent { val scope = androidx.compose.runtime.rememberCoroutineScope(); desk = androidx.compose.runtime.remember { Desk(Native, bench, scope) }; App(desk) }
+        setContent { val scope = androidx.compose.runtime.rememberCoroutineScope(); desk = androidx.compose.runtime.remember { Desk(Native, if (phone) Bench(folder.path, true) else bench, scope) }; App(desk) }
         fun settle() = step(this)
         settle()
         body(desk)
@@ -162,6 +161,48 @@ class AppTest {
         onNodeWithText("Untitled").assertExists()
     }
 
+    @Test fun works_on_a_phone() = app(411, 860, phone = true) { desk ->
+        shot("phone-home")
+        onAllNodesWithText("A tune")[0].performClick()
+        step(this)
+        onNodeWithContentDescription("Eighth note").performClick()
+        step(this)
+        shot("phone-first")
+        assertEquals(8, desk.state.base)
+        for (n in listOf("G4", "A4", "B4", "C5")) { onNodeWithContentDescription("Higher steps").assertExists(); onAllNodesWithContentDescription("Write $n").fetchSemanticsNodes().size.let { if (it == 0) onNodeWithContentDescription("Lower steps").performClick() }; step(this, 4); onNodeWithContentDescription("Write $n").performClick(); step(this, 4) }
+        assertNull(desk.state.error)
+        shot("phone-write")
+        assertEquals(3.0, desk.state.beat)
+        onNodeWithText("Signs").performClick()
+        shot("phone-signs")
+        onNodeWithText("Words").performClick()
+        shot("phone-words")
+        onNodeWithText("Takes").performClick()
+        step(this)
+        onNodeWithText("Copy these bars").performClick()
+        shot("phone-takes")
+        onNodeWithText("Page").performClick()
+        shot("phone-page")
+        desk.dialog = Desk.Dialog.Players
+        shot("phone-players")
+        desk.dialog = Desk.Dialog.New
+        shot("phone-new")
+        desk.dialog = null
+        step(this)
+        // A tap on the music selects it; a finger drag scrolls instead.
+        onNodeWithText("Sketch").performClick()
+        step(this)
+        onNode(hasContentDescription("Voice, bar", substring = true)).let { music ->
+            val before = desk.state
+            music.performTouchInput { swipeLeft() }
+            step(this)
+            assertEquals(before, desk.state)
+            music.performTouchInput { click(Offset(centerX, centerY)) }
+            step(this)
+            assertNull(desk.state.sel)
+        }
+    }
+
     @Test fun fits_a_laptop() = app(1200, 732) { desk ->
         runBlocking { desk.opened(desk.slow("Opening", "sample", "name" to "song")) }
         shot("laptop")
@@ -191,6 +232,20 @@ class AppTest {
         step(this)
         assertEquals(listOf("Oboe", "Piano"), desk.state.parts.map { it.name })
         onNodeWithContentDescription("Remove Flute").assertDoesNotExist()
+    }
+
+    @Test fun words_typed_fast_are_not_lost() = repeat(6) { n ->
+        app { desk ->
+            runBlocking { desk.slow("", "new", "title" to "", "instruments" to listOf("Voice"), "bars" to 4).also { desk.opened(it) } }
+            step(this)
+            type(desk, listOf(Key.C, Key.D, Key.E, Key.F, Key.G, Key.F, Key.E, Key.D))
+            type(desk, listOf(Key.MoveHome, Key.L))
+            // One letter at a time, with less and less time for the screen to keep up.
+            for (c in "One lit-tle song to sing-ing ") { onNodeWithContentDescription("Words for this note").performTextInput("$c"); step(this, (5 - n).coerceAtLeast(0)) }
+            step(this)
+            val got = List(6) { i -> desk.run("goto", "t" to i * 10080L)!!.note!!.lyrics.joinToString { it.text + if (it.hyphen) "-" else "" } }
+            assertEquals(listOf("One", "lit-", "tle", "song", "to", "sing-"), got, "with ${5 - n} steps")
+        }
     }
 
     @Test fun fits_a_small_window() = app(900, 640) { desk ->

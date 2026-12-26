@@ -380,6 +380,7 @@ dependencies = [
  "descant-engine",
  "descant-studio",
  "jni",
+ "ndk-context",
 ]
 
 [[package]]

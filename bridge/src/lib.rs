@@ -101,3 +101,25 @@ pub extern "system" fn Java_descant_Native_poll(_env: EnvUnowned, _this: JObject
 pub extern "system" fn Java_descant_Native_scan(_env: EnvUnowned, _this: JObject) {
     let _ = catch_unwind(AssertUnwindSafe(|| studio().scan()));
 }
+/// Android gives out its speakers and keyboards only to a program that says which app it is.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_descant_Native_attach<'a>(
+    mut env: EnvUnowned<'a>,
+    _this: JObject<'a>,
+    app: JObject<'a>,
+) {
+    env.with_env(|env: &mut Env| -> Out<()> {
+        static ONCE: OnceLock<()> = OnceLock::new();
+        let vm = env.get_java_vm()?.get_raw();
+        let app = env.new_global_ref(&app)?;
+        ONCE.get_or_init(|| {
+            // SAFETY: both pointers stay valid for the life of the process: there is one machine, and the
+            // global reference to the application is never released.
+            unsafe { ndk_context::initialize_android_context(vm.cast(), app.as_raw().cast()) };
+            std::mem::forget(app);
+        });
+        Ok(())
+    })
+    .resolve::<Throw>()
+}

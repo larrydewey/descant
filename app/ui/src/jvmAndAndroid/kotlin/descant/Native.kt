@@ -11,4 +11,6 @@ object Native : Core {
     external override fun symbols(): String
     external override fun poll(): Long
     external override fun scan()
+    /** Android only: which app this is, before anything else. */
+    external fun attach(app: Any)
 }

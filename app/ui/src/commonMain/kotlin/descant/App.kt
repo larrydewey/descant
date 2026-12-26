@@ -34,8 +34,9 @@ import kotlin.math.roundToInt
         // When nothing is being typed in, keys belong to the music.
         LaunchedEffect(desk.open, typing.boxes, desk.dialog) { if (typing.boxes == 0 && desk.dialog == null) runCatching { focus.requestFocus() } }
         LaunchedEffect(desk.notice) { if (desk.notice != null) { delay(if (desk.notice!!.second) 7000 else 4000); desk.notice = null } }
-        Box(Modifier.fillMaxSize().background(Ink.ground).focusRequester(focus).focusable().onPreviewKeyEvent { desk.sizeKey(it) || typing.boxes == 0 && it.key != Key.Tab && it.key != Key.Enter && desk.key(it) }) {
+        Box(Modifier.fillMaxSize().background(Ink.ground).safeDrawingPadding().focusRequester(focus).focusable().onPreviewKeyEvent { desk.sizeKey(it) || typing.boxes == 0 && it.key != Key.Tab && it.key != Key.Enter && desk.key(it) }) {
             if (!desk.open) Home(desk)
+            else if (desk.platform.phone) Phone(desk, pen)
             else Column(Modifier.fillMaxSize()) {
                 Header(desk)
                 if (desk.tab == Desk.Tab.Sketch) Sketch(desk, pen, Modifier.weight(1f)) else PageAndRoom(desk, pen, Modifier.weight(1f))
@@ -43,7 +44,7 @@ import kotlin.math.roundToInt
             }
             Dialogs(desk)
             desk.busy?.let { Toast(it + "…", false, Modifier.align(Alignment.TopCenter)) }
-            desk.notice?.let { (t, bad) -> Toast(t, bad, Modifier.align(Alignment.BottomCenter).padding(bottom = if (desk.open) 84.dp else 0.dp)) }
+            desk.notice?.let { (t, bad) -> Toast(t, bad, Modifier.align(Alignment.BottomCenter).padding(bottom = if (!desk.open) 0.dp else if (desk.platform.phone) 72.dp else 84.dp)) }
         }
     }
 }

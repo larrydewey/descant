@@ -28,6 +28,11 @@ You need Rust, Java 21 and Python 3. On Linux also the ALSA headers (`libasound2
     python3 tools/get_sounds.py        # once: 120 MB, for the instrument sounds
     cd app && ./gradlew :desktop:run
 
+The Android app also needs the Android SDK (platform 37.2 and an NDK), with `ANDROID_HOME` set:
+
+    tools/phone.sh
+    cd app && ./gradlew -Pphone :android:installDebug
+
 There is a command-line tool too:
 
     ./target/release/descant demo samples
@@ -45,7 +50,7 @@ There is a command-line tool too:
 - `engine/src/entry.rs`: typed notes. `harmony.rs`: chords. `proof.rs`: proofreading.
 - `studio`: everything the app does that is not a screen: the open song, commands, sound, humming, PDF.
 - `bridge`: the few native methods that connect the studio to Kotlin.
-- `app/ui`: the screens, in Kotlin with Compose, shared by every kind of device. `app/desktop`: the computer app and its packages.
+- `app/ui`: the screens, in Kotlin with Compose, shared by every kind of device. `app/desktop`: the computer app and its packages. `app/android`: the Android app.
 - `cli`: the command-line tool.
 - `tools`: fetching the sounds, and trying a finished app on a pretend screen.
 

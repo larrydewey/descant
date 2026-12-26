@@ -2,6 +2,7 @@
 //!
 //! A screen sends commands as JSON to `Studio::run` and gets the new state back; it asks for drawings
 //! with `Studio::picture`. So the computer and the phone behave the same, and all of it can be tested.
+#![recursion_limit = "256"]
 pub mod demo;
 #[cfg(feature = "device")]
 pub mod device;
@@ -152,6 +153,9 @@ pub enum Cmd {
         step: u8,
         #[serde(default)]
         chord: bool,
+        /// Exactly this one, counted in steps from the C below the lowest, instead of the nearest.
+        #[serde(default)]
+        exact: Option<i32>,
     },
     Rest,
     Digit {
@@ -621,7 +625,7 @@ impl Studio {
                 "part": p.part, "name": p.name, "x": p.place.0, "y": p.place.1,
             })).collect::<Vec<_>>(),
             "room": if s.room.kind == 0 { 1 } else { s.room.kind - 1 },
-            "solo": self.solo, "speed": self.speed, "metronome": self.click,
+            "near": self.near().dia(), "solo": self.solo, "speed": self.speed, "metronome": self.click,
             "sound": self.out.is_some() && self.font.is_some(),
             "keyboards": self.keyboards(), "listen": self.listen,
             "recording": self.record.is_some(), "humming": self.humming,
@@ -1454,7 +1458,7 @@ impl Studio {
                 self.head = None;
             }
 
-            Cmd::Note { step, chord } => {
+            Cmd::Note { step, chord, exact } => {
                 let step = step.min(6) as i32;
                 if chord {
                     let (t, e) = self.event().ok_or("write a note first, then add to it")?;
@@ -1466,7 +1470,7 @@ impl Studio {
                     self.change("Add to chord", |_, _, e| add(e, p))?;
                 } else {
                     let near = self.near().dia();
-                    let d = (near - step + 3).div_euclid(7) * 7 + step;
+                    let d = exact.map_or((near - step + 3).div_euclid(7) * 7 + step, |d| d.clamp(0, 76));
                     if let Some(x) = self.sel.take() {
                         self.caret.t = x.from;
                     }

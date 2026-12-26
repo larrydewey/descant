@@ -16,7 +16,7 @@ The computer app, for Linux, Windows and macOS.
 
 - The downloads are not signed, so Windows and macOS warn before running them. `SHA256SUMS` lists their checksums.
 - Humming and MIDI keyboards have been tried only on Linux with pretend ones, not with real voices and keys. Reports are welcome.
-- There is no phone app yet.
+- An Android app is in the source and works on the emulator, but has no download yet. There is no iPhone app.
 - MIDI files can be written but not opened, and "D.S." and "D.C." print but do not play.
 
 ## 0.1.0

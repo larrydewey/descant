@@ -58,9 +58,9 @@ class Desk(val core: Core, val platform: Platform, val scope: CoroutineScope, pr
         scope.launch { for (x in draw) redraw() }
         scope.launch {
             withContext(Dispatchers.IO) { core.run(cmd("folder", "path" to platform.songs).toString()) }
-            platform.sounds?.let { path ->
+            withContext(Dispatchers.IO) { platform.sounds }?.let { path ->
                 val r = withContext(Dispatchers.IO) { take(core.run(cmd("sounds", "path" to path).toString())) }
-                state = r.copy(error = null)
+                state = now()
                 r.error?.let { notice = "There will be no sound: $it" to true }
             }
         }
@@ -72,6 +72,7 @@ class Desk(val core: Core, val platform: Platform, val scope: CoroutineScope, pr
         }
     }
     private fun take(s: String): State = json.decodeFromString(State.serializer(), s)
+    private fun now(): State = take(core.run(cmd("look").toString()))
     private suspend fun redraw() {
         val s = state
         if (!open) return
@@ -107,7 +108,10 @@ class Desk(val core: Core, val platform: Platform, val scope: CoroutineScope, pr
     suspend fun slow(what: String, name: String, vararg args: Pair<String, Any?>): State? {
         busy = what
         try {
-            return settle(withContext(Dispatchers.IO) { take(core.run(cmd(name, *args).toString())) })
+            val before = state
+            val r = withContext(Dispatchers.IO) { take(core.run(cmd(name, *args).toString())) }
+            // If more was done meanwhile, this result is already old; keep only its answer.
+            return settle(if (state === before) r else now().copy(answer = r.answer, error = r.error))
         } finally {
             busy = null
         }

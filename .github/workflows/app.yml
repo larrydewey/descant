@@ -72,7 +72,7 @@ jobs:
           # Menu entries need this folder, which every desktop has and a server does not.
           sudo mkdir -p /usr/share/desktop-directories
           sudo apt-get install -yq ./out/*.deb
-          tools/try_app.sh /opt/descant/bin/descant pictures
+          tools/try_app.sh /opt/descant/bin/Descant pictures
       - name: Open it (Windows and macOS)
         if: runner.os != 'Linux'
         run: |

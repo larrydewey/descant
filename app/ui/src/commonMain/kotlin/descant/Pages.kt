@@ -47,7 +47,7 @@ import kotlin.math.roundToInt
             Choice(desk.pageOf, listOf(null to "Full score") + desk.state.parts.map { it.id to it.name }, { desk.pageOf = it }, "Show")
             Choice(desk.paper, listOf("letter" to "Letter paper", "a4" to "A4 paper", "tabloid" to "Tabloid paper"), { desk.choosePaper(it) }, "Paper")
             Pill("Print", { desk.printPage() })
-            if (desk.state.parts.size > 1) Pill("Save every part", { desk.allParts() })
+            if (desk.state.parts.size > 1 && !desk.platform.phone) Pill("Save every part", { desk.allParts() })
         }
         LazyColumn(
             Modifier.fillMaxSize().zoomWheel { zoom = (zoom * it).coerceIn(0.4f, 2.5f) }, list,

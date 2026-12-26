@@ -56,7 +56,7 @@ interface Platform {
     val note: NoteInfo? = null, val marks: List<MarkInfo> = emptyList(), val chord: String? = null, val rehearsal: String? = null,
     val parts: List<PartInfo> = emptyList(), val takes: List<TakeInfo> = emptyList(), val focus: Int? = null,
     val concert: Boolean = false, val transposes: Boolean = false,
-    val players: List<PlayerInfo> = emptyList(), val room: Int = 1, val solo: Int? = null,
+    val players: List<PlayerInfo> = emptyList(), val room: Int = 1, val solo: Int? = null, val near: Int = 34,
     val speed: Int = 100, val metronome: Boolean = false, val sound: Boolean = false,
     val keyboards: List<String> = emptyList(), val listen: Boolean = true,
     val recording: Boolean = false, val humming: Boolean = false, val copied: Boolean = false,

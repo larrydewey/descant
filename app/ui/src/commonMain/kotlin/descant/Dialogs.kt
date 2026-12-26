@@ -150,6 +150,11 @@ import kotlinx.serialization.builtins.ListSerializer
         }
     }
 }
+/** Side by side where there is room, one above the other on a phone. */
+@Composable private fun Halves(height: Dp, first: @Composable (Modifier) -> Unit, second: @Composable (Modifier) -> Unit) = BoxWithConstraints(Modifier.height(height)) {
+    if (maxWidth > 560.dp) Row(Modifier.fillMaxSize(), Arrangement.spacedBy(24.dp)) { first(Modifier.weight(1f)); second(Modifier.weight(1.2f)) }
+    else Column(Modifier.fillMaxSize(), Arrangement.spacedBy(12.dp)) { first(Modifier.weight(0.8f)); second(Modifier.weight(1f)) }
+}
 @Composable private fun instruments(desk: Desk): List<Instrument> =
     remember { json.decodeFromJsonElement(ListSerializer(Instrument.serializer()), desk.run("instruments")!!.answer!!) }
 
@@ -164,8 +169,8 @@ import kotlinx.serialization.builtins.ListSerializer
     val all = instruments(desk)
     Sheet("Instruments", close, 860.dp) {
         val parts = desk.state.parts
-        Row(Modifier.height(460.dp), Arrangement.spacedBy(24.dp)) {
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Halves(460.dp, { m ->
+            LazyColumn(m, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(parts, key = { it.id }) { p ->
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color.White).padding(6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
                         var name by remember(p.name) { mutableStateOf(p.name) }
@@ -177,11 +182,12 @@ import kotlinx.serialization.builtins.ListSerializer
                     }
                 }
             }
-            Column(Modifier.weight(1.1f), Arrangement.spacedBy(8.dp)) {
+        }, { m ->
+            Column(m, Arrangement.spacedBy(8.dp)) {
                 Say("Add", weight = FontWeight.SemiBold, size = 17)
                 Pick(all, Modifier.weight(1f)) { desk.run("add_part", "name" to it) }
             }
-        }
+        })
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (desk.state.transposes) Pill("Show all as they sound", { desk.run("concert", "on" to !desk.state.concert) }, on = desk.state.concert)
             Spacer(Modifier.weight(1f))
@@ -219,8 +225,8 @@ val meters = listOf(4 to 4, 3 to 4, 2 to 4, 2 to 2, 6 to 8, 9 to 8, 12 to 8, 5 t
             Say("beats a minute", color = Ink.soft)
         }
         val picked = chosen.toList()
-        Row(Modifier.height(330.dp), Arrangement.spacedBy(24.dp)) {
-            LazyColumn(Modifier.weight(0.8f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Halves(330.dp, { m ->
+            LazyColumn(m, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 item { Say("Players", weight = FontWeight.SemiBold, size = 17) }
                 itemsIndexed(picked) { i, n ->
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(Color.White).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -229,12 +235,13 @@ val meters = listOf(4 to 4, 3 to 4, 2 to 4, 2 to 2, 6 to 8, 9 to 8, 12 to 8, 5 t
                     }
                 }
             }
-            Pick(all, Modifier.weight(1.2f)) { n ->
+        }, { m ->
+            Pick(all, m) { n ->
                 val order = all.map { it.name }
                 val at = chosen.indexOfFirst { order.indexOf(it) > order.indexOf(n) }
                 chosen.add(if (at < 0) chosen.size else at, n)
             }
-        }
+        })
         Row(Modifier.align(Alignment.End), Arrangement.spacedBy(8.dp)) {
             Pill("Cancel", close)
             Pill("Start writing", {

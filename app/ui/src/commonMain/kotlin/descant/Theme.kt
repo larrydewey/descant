@@ -120,25 +120,25 @@ val LocalKey = compositionLocalOf { 42.dp }
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun Key(
     name: String, onClick: () -> Unit, modifier: Modifier = Modifier, on: Boolean = false, enabled: Boolean = true,
-    shortcut: String? = null, width: Dp = LocalKey.current, height: Dp = LocalKey.current, ground: Color = Color.White, content: @Composable BoxScope.(Color) -> Unit,
+    shortcut: String? = null, width: Dp = LocalKey.current, height: Dp = LocalKey.current, ground: Color = Color.White, stretch: Boolean = false, content: @Composable BoxScope.(Color) -> Unit,
 ) {
     val shape = RoundedCornerShape(9.dp)
     val source = remember { MutableInteractionSource() }
     val hover by source.collectIsHoveredAsState()
-    TooltipBox(
+    Box(modifier) { TooltipBox(
         TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
         tooltip = { PlainTooltip(containerColor = Ink.ink) { Say(name + (shortcut?.let { "   $it" } ?: ""), size = 13, color = Color.White) } },
         state = rememberTooltipState(),
         focusable = false, enableUserInput = true,
     ) {
         Box(
-            modifier.size(width, height).alpha(if (enabled) 1f else 0.35f).ring(source, shape).clip(shape)
+            Modifier.then(if (stretch) Modifier.fillMaxWidth().height(height) else Modifier.size(width, height)).alpha(if (enabled) 1f else 0.35f).ring(source, shape).clip(shape)
                 .background(if (on) Ink.ink else if (hover) Ink.panel else ground)
                 .clickable(source, null, enabled, role = Role.Button, onClick = onClick)
                 .semantics { contentDescription = name; selected = on },
             Alignment.Center,
         ) { content(if (on) Color.White else Ink.ink) }
-    }
+    } }
 }
 
 /** Counts the text boxes being typed in, so that letters go there and not into the music. */

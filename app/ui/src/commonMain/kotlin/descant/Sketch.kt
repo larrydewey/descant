@@ -107,7 +107,7 @@ import kotlin.math.roundToInt
             Key("Get softer", { desk.run("hairpin", "grow" to false) }, on = false, shortcut = ">") { c -> Hairpin(c, false) }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
+        if (!desk.platform.phone) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
             WordsBox(desk, Modifier.weight(1.3f))
             ChordBox(desk, Modifier.weight(1f))
         }
@@ -133,7 +133,7 @@ private fun shape(d: Long): Triple<Int, Int, Boolean>? {
     }
     return null
 }
-@Composable private fun Curve(c: Color, high: Float) = Canvas(Modifier.size(26.dp)) {
+@Composable fun Curve(c: Color, high: Float) = Canvas(Modifier.size(26.dp)) {
     drawPath(Path().apply {
         moveTo(size.width * 0.08f, size.height * 0.62f)
         quadraticTo(size.width / 2, size.height * (0.6f - high * 0.72f), size.width * 0.92f, size.height * 0.62f)
@@ -178,11 +178,26 @@ private fun shape(d: Long): Triple<Int, Int, Boolean>? {
         Pill("Second line", { desk.run("voice", "n" to 1) })
 }
 
+/**
+ * What was typed since the last word was taken. A fast typist gets the next letter in before the box has been
+ * redrawn empty, and it then still holds the word before.
+ */
+private class Since {
+    private var taken = ""
+    fun last(t: String): String {
+        if (taken.isNotEmpty() && t.startsWith(taken)) return t.drop(taken.length)
+        taken = ""
+        return t
+    }
+    fun take(all: String) { taken = all }
+}
+
 /** Words go under one note after another; a space or a hyphen moves on. */
 @Composable fun WordsBox(desk: Desk, modifier: Modifier) {
     val s = desk.state
     var verse by remember { mutableStateOf(1) }
     val here = s.note?.lyrics?.firstOrNull { it.verse == verse }
+    val since = remember { Since() }
     val written = here?.let { it.text + if (it.hyphen) "-" else "" } ?: ""
     var text by remember(s.on, s.caret.part, s.caret.staff, s.caret.voice, verse, here) { mutableStateOf(written) }
     val focus = remember { FocusRequester() }
@@ -206,10 +221,11 @@ private fun shape(d: Long): Triple<Int, Int, Boolean>? {
         }
         Field(
             text,
-            { t ->
+            { all ->
+                val t = since.last(all)
                 // A space ends a word; a hyphen ends a syllable.
-                if (t.endsWith(" ") && t.length > 1) { text = t; put(1) }
-                else if (t.endsWith("-") && t.length > 1 && !text.endsWith("-")) { text = t; put(1, true) }
+                if (t.endsWith(" ") && t.length > 1) { text = t; since.take(all); put(1) }
+                else if (t.endsWith("-") && t.length > 1 && !text.endsWith("-")) { text = t; since.take(all); put(1, true) }
                 else text = t.trimStart()
             },
             hint = if (s.note == null) "Select a note first" else "Type, space for the next note", label = "Words for this note",
@@ -224,6 +240,7 @@ private fun shape(d: Long): Triple<Int, Int, Boolean>? {
     }
 }
 @Composable fun ChordBox(desk: Desk, modifier: Modifier) {
+    val since = remember { Since() }
     val s = desk.state
     var text by remember(s.on, s.caret.t, s.chord) { mutableStateOf(s.chord ?: "") }
     val focus = remember { FocusRequester() }
@@ -236,7 +253,7 @@ private fun shape(d: Long): Triple<Int, Int, Boolean>? {
             Say("suggest", Modifier.clickable { desk.find(Desk.Dialog.Suggest) }, 13, Ink.blue, FontWeight.SemiBold)
         }
         Field(
-            text, { t -> if (t.endsWith(" ")) { text = t.trim(); put(1) } else text = t },
+            text, { all -> val t = since.last(all); if (t.endsWith(" ")) { text = t.trim(); since.take(all); put(1) } else text = t },
             hint = "G, Am7, D/F#", label = "Chord here", modifier = Modifier.fillMaxWidth(), focus = focus, onDone = { if (put(0) != null) manager.clearFocus() },
             onKey = { e ->
                 if (e.type == KeyEventType.KeyDown && e.key == Key.Tab) { put(if (e.isShiftPressed) -1 else 1); true } else false
