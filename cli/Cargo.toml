@@ -1,0 +1,10 @@
+[package]
+name = "descant"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+[dependencies]
+descant-engine = { path = "../engine" }
+svg2pdf = "0.13"
+pdf-writer = "0.12"

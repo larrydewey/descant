@@ -1,0 +1,103 @@
+//! Standard MIDI file export, with dynamics, articulation and repeats played out.
+use crate::model::*;
+
+const DIV: T = Q / 480;
+fn vlq(mut n: u32, out: &mut Vec<u8>) {
+    let mut b = vec![(n & 127) as u8];
+    while { n >>= 7; n > 0 } { b.push((n & 127) as u8 | 128); }
+    out.extend(b.iter().rev());
+}
+fn track(mut ev: Vec<(T, u8, Vec<u8>)>) -> Vec<u8> {
+    ev.sort_by_key(|e| (e.0, e.1));
+    let (mut d, mut at) = (vec![], 0);
+    for (t, _, b) in ev { vlq(((t - at) / DIV) as u32, &mut d); at = t / DIV * DIV; d.extend(b); }
+    d.extend([0, 0xff, 0x2f, 0]);
+    let mut o = b"MTrk".to_vec();
+    o.extend((d.len() as u32).to_be_bytes());
+    o.extend(d);
+    o
+}
+/// Score ranges in the order they are played.
+pub fn play_order(s: &Score) -> Vec<(T, T)> {
+    let (mut v, mut from, mut open) = (vec![], 0, 0);
+    for (&t, b) in &s.barlines {
+        match b {
+            Barline::RepeatStart => { if t > from { v.push((from, t)); from = t; } open = t; }
+            Barline::RepeatEnd if t > open => { if t > from { v.push((from, t)); } v.push((open, t)); from = t; open = t; }
+            _ => {}
+        }
+    }
+    if s.end > from { v.push((from, s.end)); }
+    v
+}
+fn loudness(d: &str) -> Option<i32> {
+    Some(match d { "ppp" => 20, "pp" => 33, "p" => 49, "mp" => 64, "mf" => 80, "f" => 96, "ff" => 112, "fff" => 124, "sfz" | "fz" | "sf" => 112, "fp" => 96, _ => return None })
+}
+pub fn export(s: &Score) -> Vec<u8> {
+    let order = play_order(s);
+    let mut starts = vec![];
+    let mut acc = 0;
+    for (a, b) in &order { starts.push(acc); acc += b - a; }
+    let mut tracks = vec![];
+    let mut ev = vec![];
+    if !s.title.is_empty() { let mut b = vec![0xff, 3]; vlq(s.title.len() as u32, &mut b); b.extend(s.title.bytes()); ev.push((0, 0, b)); }
+    for (i, (a, b)) in order.iter().enumerate() {
+        let off = starts[i] - a;
+        let mut at = |t: T| {
+            let q = *s.tempos.range(..=t).next_back().map_or(&96, |x| x.1);
+            let us = 60_000_000 / q.max(1);
+            ev.push(((t + off), 1, vec![0xff, 0x51, 3, (us >> 16) as u8, (us >> 8) as u8, us as u8]));
+            let m = s.meter_at(t);
+            ev.push((t + off, 1, vec![0xff, 0x58, 4, m.num, m.den.trailing_zeros() as u8, 24, 8]));
+            ev.push((t + off, 1, vec![0xff, 0x59, 2, s.key_at(t) as u8, 0]));
+        };
+        at(*a);
+        let mut changes: Vec<T> = s.tempos.range(a + 1..*b).map(|x| *x.0).chain(s.meters.range(a + 1..*b).map(|x| *x.0)).chain(s.keys.range(a + 1..*b).map(|x| *x.0)).collect();
+        changes.sort_unstable(); changes.dedup();
+        for t in changes { at(t); }
+    }
+    tracks.push(track(ev));
+    for (n, p) in s.parts.iter().enumerate() {
+        let ch = { let c = (n % 15) as u8; if c >= 9 { c + 1 } else { c } };
+        let mut ev = vec![(0, 0, vec![0xc0 | ch, p.program])];
+        let mut nm = vec![0xff, 3]; vlq(p.name.len() as u32, &mut nm); nm.extend(p.name.bytes()); ev.push((0, 0, nm));
+        let level = |t: T| -> i32 {
+            let mut base = (0, 80);
+            for (&mt, ms) in p.marks.range(..=t) { for m in ms { if let Mark::Dynamic(d) = m { if let Some(l) = loudness(d) { base = (mt, l); } } } }
+            for (&mt, ms) in p.marks.range(..=t) { for m in ms { if let Mark::Hairpin { grow, end } = m {
+                if mt >= base.0 && *end > mt {
+                    let target = p.marks.range(*end..).next().and_then(|x| x.1.iter().find_map(|m| if let Mark::Dynamic(d) = m { loudness(d) } else { None })).unwrap_or(base.1 + if *grow { 16 } else { -16 });
+                    let f = ((t - mt) as f64 / (end - mt) as f64).min(1.0);
+                    base.1 += ((target - base.1) as f64 * f) as i32;
+                }
+            } } }
+            base.1.clamp(1, 127)
+        };
+        for (i, (a, b)) in order.iter().enumerate() {
+            let off = starts[i] - a;
+            for v in p.voices.values() {
+                let mut held: Vec<Pitch> = vec![];
+                for (&t, e) in v.events.range(*a..*b) {
+                    let has = |x| e.arts.contains(&x);
+                    let full = e.dur.min(b - t);
+                    let len = if has(Art::Staccato) { full / 2 } else if has(Art::Tenuto) { full } else { full - (full / 16).min(Q / 16) };
+                    let vel = (level(t) + if has(Art::Accent) { 14 } else if has(Art::Marcato) { 20 } else { 0 }).clamp(1, 127) as u8;
+                    let mut now = vec![];
+                    for nt in &e.notes {
+                        let k = nt.pitch.midi().clamp(0, 127) as u8;
+                        if !held.contains(&nt.pitch) { ev.push((t + off, 3, vec![0x90 | ch, k, vel])); }
+                        // Only hold on if the next event really has this pitch.
+                        let next = nt.tie && v.events.range(t + 1..*b).next().is_some_and(|(nt2, ne)| *nt2 == t + e.dur && ne.notes.iter().any(|x| x.pitch == nt.pitch));
+                        if next { now.push(nt.pitch); } else { ev.push((t + off + len, 2, vec![0x80 | ch, k, 0])); }
+                    }
+                    held = now;
+                }
+            }
+        }
+        tracks.push(track(ev));
+    }
+    let mut o = b"MThd".to_vec();
+    o.extend(6u32.to_be_bytes()); o.extend(1u16.to_be_bytes()); o.extend((tracks.len() as u16).to_be_bytes()); o.extend(480u16.to_be_bytes());
+    for t in tracks { o.extend(t); }
+    o
+}
