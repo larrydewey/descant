@@ -19,7 +19,7 @@
 - Songs saved by this version do not open in 0.2.0.
 - Quartets are played by string sections, except for a lone violin: there are no free solo recordings of the viola and cello yet.
 - Humming, MIDI keyboards and sending songs have been tried only with pretend singers, keys and devices. Reports are welcome.
-- An Android app is in the source, but has no download yet. There is no iPhone app.
+- The Android app is a **test build** (`Descant-0.3.0-android-test.apk`) for 64-bit phones, tried only on an emulator. It is signed with a temporary key, so a later signed version cannot update it: send your songs to another device before you uninstall it, because uninstalling deletes them. There is no iPhone app.
 - Guitar tab, figured bass, bowings and fingerings are not kept. What a file loses on opening is listed.
 
 ## 0.2.0
